@@ -16,6 +16,11 @@ Hackathon 2026 (Open Initiative).
 **Esc** stops it at any time. While it works in a window, so do the mouse, Alt, the Windows key and the talk keys.
 You don't have to wait for it: speak the next sentence while it still writes the last one.
 
+Minimize Bolo, and it becomes a small island at the top of the screen. It grows to show what Bolo hears and does, and a click
+on it opens the window again.
+
+![The island at rest, listening, working and done](island.png)
+
 No microphone at hand? Type the request in the line at the bottom of Bolo's window and press Enter. Bolo then works in the
 window behind its own.
 
@@ -64,8 +69,7 @@ Two things are optional:
 
 ## How it works
 
-1. You hold a key. Bolo records, and shows what it is doing in its window and, over other apps, in a small bubble at the
-   bottom of the screen.
+1. You hold a key. Bolo records, and shows what it is doing in its window or, over other apps, in its island.
 2. For Right Ctrl and F8, Sarvam's **Dictate** returns finished text, and Bolo types it.
 3. For F9, **Saaras v4** writes down what you said, in the languages you mixed.
 4. Simple requests end here. `instant.py` knows "open", "scroll", "undo" and the like in ten Indian languages and English,
@@ -83,7 +87,7 @@ Two things are optional:
 | `apps.py` | apps, sites, searches and filled-in links |
 | `screen.py` | the look, act, check loop, and what needs your yes |
 | `ui.py`, `win.py` | reading buttons and fields, the mouse, the keyboard and pictures, through Windows itself |
-| `window.py`, `overlay.py` | Bolo's window, and the bubble |
+| `window.py`, `island.py`, `overlay.py` | Bolo's window, its island, and what feeds them |
 | `api.py` | every Sarvam call, and what it costs |
 | `chat.py` | the smallest possible Sarvam call, to check your key |
 
@@ -170,6 +174,7 @@ the speech models instead.
   from scratch in Python around those ideas.
 - [Wispr Flow](https://wisprflow.ai) showed how good dictation can feel.
 - The window took two ideas from others: one word for each state, from OpenAI's Skydive, and a dark cockpit around a moving
-  core, from [Open Ultron](https://github.com/codeWithNitish01/OpenUltron). The globe of letters and all the code are Bolo's own.
+  core, from [Open Ultron](https://github.com/codeWithNitish01/OpenUltron). The island follows
+  Apple's Dynamic Island. The globe of letters and all the code are Bolo's own.
 
 MIT licence, see [LICENSE](LICENSE).

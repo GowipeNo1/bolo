@@ -650,6 +650,19 @@ def test_recording():
     win.stop.clear()
 
 
+def test_full_screen():
+    screen_size, front = (0, 0, 2560, 1440), {"style": 0x16CF0000, "class": "Chrome_WidgetWin_1", "rect": (0, 0, 2560, 1440)}
+    win.window_rect, win.window_class = lambda window: front["rect"], lambda window: front["class"]
+    win.user32 = Reply(GetWindowLongW=lambda window, index: front["style"])
+    assert not win.is_full_screen(1, screen_size), "maximized, with a taskbar that hides"
+    front["style"] = 0x16000000
+    assert win.is_full_screen(1, screen_size), "a film"
+    front["class"] = "Progman"
+    assert not win.is_full_screen(1, screen_size), "the desktop"
+    front.update({"class": "x", "rect": (0, 0, 800, 600)})
+    assert not win.is_full_screen(1, screen_size)
+
+
 def test_settings():
     with tempfile.TemporaryDirectory() as folder:
         with_file, api.__file__ = api.__file__, str(Path(folder) / "api.py")

@@ -56,12 +56,12 @@ declare(
     PostMessageW=(INT, HWND, UINT, ctypes.c_size_t, ctypes.c_ssize_t),
     IsWindowVisible=(INT, HWND), IsIconic=(INT, HWND), GetWindowTextLengthW=(INT, HWND), GetWindowLongW=(wintypes.LONG, HWND, INT), SetWindowLongW=(wintypes.LONG, HWND, INT, wintypes.LONG),
     SetWindowPos=(INT, HWND, HWND, INT, INT, INT, INT, UINT), SetLayeredWindowAttributes=(INT, HWND, DWORD, ctypes.c_ubyte, DWORD),
-    SetWindowDisplayAffinity=(INT, HWND, DWORD), MonitorFromWindow=(HANDLE, HWND, DWORD), GetMonitorInfoW=(INT, HANDLE, HANDLE),
+    SetWindowDisplayAffinity=(INT, HWND, DWORD), SetWindowRgn=(INT, HWND, HANDLE, INT), MonitorFromWindow=(HANDLE, HWND, DWORD), GetMonitorInfoW=(INT, HANDLE, HANDLE),
     GetWindowRect=(INT, HWND, HANDLE), GetDC=(HANDLE, HWND), ReleaseDC=(INT, HWND, HANDLE), GetCursorPos=(INT, HANDLE),
     SetCursorPos=(INT, INT, INT), SendInput=(UINT, UINT, HANDLE, INT), GetAsyncKeyState=(ctypes.c_short, INT),
     RegisterHotKey=(INT, HWND, INT, UINT, UINT), MessageBoxW=(INT, HWND, TEXT, TEXT, UINT))
 declare(
-    gdi32, CreateCompatibleDC=(HANDLE, HANDLE), CreateCompatibleBitmap=(HANDLE, HANDLE, INT, INT),
+    gdi32, CreateRoundRectRgn=(HANDLE, INT, INT, INT, INT, INT, INT), CreateCompatibleDC=(HANDLE, HANDLE), CreateCompatibleBitmap=(HANDLE, HANDLE, INT, INT),
     SelectObject=(HANDLE, HANDLE, HANDLE), SetStretchBltMode=(INT, HANDLE, INT),
     StretchBlt=(INT, HANDLE, INT, INT, INT, INT, HANDLE, INT, INT, INT, INT, DWORD),
     PatBlt=(INT, HANDLE, INT, INT, INT, INT, DWORD), GetDIBits=(INT, HANDLE, HANDLE, UINT, UINT, HANDLE, HANDLE, UINT),
@@ -273,6 +273,12 @@ def window_rect(window):
     if dwmapi.DwmGetWindowAttribute(window, 9, ctypes.byref(rect), ctypes.sizeof(rect)):  # 9: visible frame
         user32.GetWindowRect(window, ctypes.byref(rect))
     return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
+
+def is_full_screen(window, screen):
+    """A film, a game or a slide show. With a taskbar that hides, a maximized window is as large, but it can be resized."""
+    return (window_rect(window) == screen and not user32.GetWindowLongW(window, -16) & 0x40000
+            and window_class(window) not in DESKTOP)
 
 
 def covering(window):

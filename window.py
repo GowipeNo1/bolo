@@ -1,7 +1,7 @@
 """Bolo's own window: a globe of letters that shows what Bolo is doing, the keys, a transcript and a line to type in.
 
 The look has two inspirations: the one-word states of OpenAI's Skydive and the dark cockpit of Open Ultron.
-Everything here runs in the bubble's thread, because tkinter needs one thread for everything.
+Everything here runs in the island's thread, because tkinter needs one thread for everything.
 """
 import ctypes
 import math
@@ -70,6 +70,15 @@ class Window:
             win.dwmapi.DwmSetWindowAttribute(self.handle, setting, ctypes.byref(ctypes.c_int(value)), 4)
         top.lift()
         top.focus_force()
+        self.line.focus_set()
+
+    def is_minimized(self):
+        return self.top.state() == "iconic"
+
+    def reopen(self):
+        self.top.deiconify()
+        self.top.lift()
+        self.top.focus_force()
         self.line.focus_set()
 
     def px(self, pixels):
@@ -211,6 +220,8 @@ class Window:
         self.waited += seconds
         if not busy and (self.waited < 0.1 or win.user32.GetForegroundWindow() != self.handle) and self.drawn == self.state:
             return  # nothing is happening, so save the battery: slower in front, still behind other windows
+        if self.is_minimized():
+            return
         seconds, self.waited, self.drawn = self.waited, 0.0, self.state
         self.swell += (max(level if self.state == "listening" else 0, 0.0) - self.swell) * 0.35
         self.turn += seconds * {"thinking": 2.4, "working": 1.2, "listening": 0.5}.get(self.state, 0.22)

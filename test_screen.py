@@ -262,24 +262,28 @@ def click_on(window, point, label, verb="click"):
     return asked[0].removeprefix("Bolo wants to ") if asked else result
 
 
-def check_bubble():
-    print("1. The bubble keeps out of the way")
+def check_island():
+    print("1. The island keeps out of the way")
     in_front = win.user32.GetForegroundWindow()
     overlay.start()
     overlay.show("நாளைக்கு meeting இருக்கு · कल मीटिंग है")
-    time.sleep(0.4)
+    time.sleep(0.8)
     bubble = overlay._window
-    left, top, width, height = win.window_rect(bubble)
-    middle = ctypes.wintypes.POINT(left + width // 2, top + height // 2)
+    left, top, width, _ = win.window_rect(bubble)
+    middle = ctypes.wintypes.POINT(left + width // 2, top + 15)
+    shape = ctypes.wintypes.RECT()
     assert win.user32.GetForegroundWindow() == in_front, "it took the keyboard"
     assert win.user32.GetAncestor(win.user32.WindowFromPoint(middle), 2) != bubble, "clicks don't pass through"
     visible = win.capture(bubble)[0]
-    assert win.capture(bubble)[0] == visible, "something behind the bubble is moving, so this can't be checked"
+    assert win.capture(bubble)[0] == visible, "something behind the island is moving, so this can't be checked"
     with overlay.hidden():
         assert win.capture(bubble)[0] != visible, "it is in Bolo's own picture, or it was never visible"
+    ctypes.windll.user32.GetWindowRgnBox(ctypes.c_void_p(bubble), ctypes.byref(shape))
+    before = shape.right - shape.left
     overlay.show("Done")
-    time.sleep(0.3)
-    assert win.user32.GetForegroundWindow() == in_front and win.window_rect(bubble)[2] < width
+    time.sleep(0.8)
+    ctypes.windll.user32.GetWindowRgnBox(ctypes.c_void_p(bubble), ctypes.byref(shape))
+    assert win.user32.GetForegroundWindow() == in_front and shape.right - shape.left < before, "it shrinks to fit"
 
 
 def check_window():
@@ -322,6 +326,39 @@ def check_window():
     drawn = own.turn
     own.tick(0.04, 0.0)
     assert own.turn == drawn, "it rests while nothing happens"
+    root.destroy()
+
+
+def check_minimized():
+    print("1b. Minimized, the island stays and opens the window again")
+    import tkinter
+
+    import island
+    root, state, opened = tkinter.Tk(), {"minimized": False, "front": False}, []
+    pill = island.Island(root, root.winfo_fpixels("1i") / 96, lambda: state["minimized"], lambda: state["front"], lambda: opened.append(1))
+
+    def later(seconds=1.0):
+        for _ in range(int(seconds / 0.05)):
+            pill.tick(0.05, 0.5)
+            root.update()
+        return pill.alpha > 0, pill.passes
+
+    assert later() == (False, True), "nothing to show"
+    for text, kind in (("", "done"), ("Thinking…", "thinking"), ("நாளைக்கு 😀 " * 60, "working"), ("x", "problem")):
+        pill.present(text, kind)
+        assert later() == (True, True), "clicks go to the app under it"
+    state["front"] = True
+    assert later() == (False, True), "Bolo's own window shows it already"
+    state.update(minimized=True, front=False)
+    later()
+    pill.until = 0
+    pill.covered = False
+    pill.placed = time.monotonic() + 60  # whatever is in front now doesn't matter here
+    assert later() == (True, False) and pill.size == [pill.px(side) for side in island.REST], "at rest it takes clicks"
+    pill.covered = True
+    assert later() == (False, True), "not over a film"
+    pill.sky.event_generate("<Button-1>")
+    assert opened == [1]
     root.destroy()
 
 
@@ -557,7 +594,7 @@ if __name__ == "__main__":
         CONFIRM, SEND, win.send = win.confirm, win.send, only_practice
         win.KEYS |= {"escape": win.VK_ESCAPE, "y": 0x59, "talk": 0x87}  # F24 plays the talk key, so a running Bolo doesn't hear it
         win.watch_for_stop((*bolo.LABELS, win.KEYS["talk"]))
-        checks = [check_window, check_bubble, check_native, check_cover, check_browser, check_address, check_files]
+        checks = [check_window, check_island, check_minimized, check_native, check_cover, check_browser, check_address, check_files]
         chosen = [check for check in checks if check.__name__ in sys.argv]
         for check in [check_live] if "--live" in sys.argv else chosen or checks:
             for _ in range(3):

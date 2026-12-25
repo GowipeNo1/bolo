@@ -399,7 +399,7 @@ def launch(commands):
 
 
 def do(request, window):
-    """Carry out a request. Returns (state, message) for the bubble."""
+    """Carry out a request. Returns (state, message) for the screen."""
     before = win.front()
     commands = instant.match(request, win.program(window)) or plan(request)
     text = planned = ", ".join(" ".join(map(str, command)) for command in commands if command != ("look",))
@@ -496,7 +496,7 @@ def typed(request):
 def finish():
     winmm.mciSendStringW("close voice", None, 0, None)
     VOICE.unlink(missing_ok=True)
-    os._exit(0)  # the bubble's thread would crash in a normal exit
+    os._exit(0)  # the windows' thread would crash in a normal exit
 
 
 def main():
