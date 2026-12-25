@@ -1,6 +1,7 @@
 # Bolo
 
 **Speak the way you actually talk, in any Windows app.** Hold a key, mix your languages as you like, let go.
+Or tap the key twice and talk hands-free, until you tap it once more.
 
 ![Bolo's window: the keys, a globe of letters that moves with your voice, and a transcript](bolo.png)
 
@@ -20,6 +21,9 @@ Minimize Bolo, and it becomes a small island at the top of the screen. It grows 
 on it opens the window again.
 
 ![The island at rest, listening, working and done](island.png)
+
+**It explains papers.** Press **Explain a paper**, pick a photo or PDF of a bill, a letter or a notice, and choose your
+language. Bolo tells you what it says, in simple words, and lists the amounts and dates exactly as they stand on the paper.
 
 **It learns your words.** When Bolo gets a name wrong, select it in the transcript, press **Correct** and write it the right way.
 
@@ -80,14 +84,20 @@ Two things are optional:
 6. Only when something has to be seen or clicked does Bolo take a picture of the window in front. It sends that to
    **GLM 5.3 Flash** on Sarvam with the list of buttons and fields Windows reports, gets the next few steps back, does
    them, and checks the result.
+7. For a paper, Sarvam's **Document AI** reads it and GLM 5.3 Flash retells it. Code copies the amounts and dates from the paper
+   itself, and warns when the retelling has a number that isn't on it.
+8. Hands-free, Bolo cuts at your pauses, because Sarvam takes 30 seconds at a time, and puts the pieces back in order. It stops
+   by itself after 20 silent seconds or five minutes.
 
 | File | What is in it |
 |---|---|
-| `bolo.py` | the keys, recording, planning, and what happens with each request |
+| `bolo.py` | the keys, planning, and what happens with each request |
 | `instant.py` | requests that need no model |
 | `apps.py` | apps, sites, searches and filled-in links |
 | `screen.py` | the look, act, check loop, and what needs your yes |
 | `ui.py`, `win.py` | reading buttons and fields, the mouse, the keyboard and pictures, through Windows itself |
+| `recorder.py` | the microphone, held or hands-free |
+| `paper.py` | explains a bill, a letter or a notice, and checks the numbers |
 | `build.cmd` | makes `Bolo.exe`, which runs without Python and keeps the key and names in `%APPDATA%\Bolo` |
 | `window.py`, `island.py`, `overlay.py` | Bolo's window, its island, and what feeds them |
 | `api.py` | every Sarvam call, and what it costs |
@@ -98,7 +108,7 @@ Two things are optional:
 
 Everything below goes to Sarvam, and only while Bolo handles something you asked for.
 
-- **Your voice**, while you hold the key. The recording is deleted from your computer straight away.
+- **Your voice**, while you hold the key or talk hands-free. The recording is deleted from your computer straight away.
 - **Your request**, and the selected text when you ask to change it.
 - **Pictures of the window in front**, when an F9 request needs Bolo to see it. One request can take several. With each go
   the window's title, the names of its buttons and fields, what is written in those fields, and the steps done so far.
@@ -107,6 +117,7 @@ Everything below goes to Sarvam, and only while Bolo handles something you asked
   except in the WhatsApp or Gmail link that opens in your browser. One that you say aloud, or that is visible in a picture,
   does go to Sarvam.
 - **Bolo's answers**, if you turned on spoken answers.
+- **A paper you ask it to explain**, after it showed you the price and you said yes. The file's name stays on your computer.
 
 Searches and links open in your browser, so those sites see them as usual.
 
@@ -138,6 +149,7 @@ From Sarvam's price list on 25 December 2026, before tax:
 | "Open Brave", "scroll down" | ₹0.02 |
 | A message, a search or an event | ₹0.05 |
 | Each look at a window | ₹0.05 more |
+| Explaining a paper, for each page | ₹0.55 |
 
 Bolo's window shows what you have used since you started it.
 

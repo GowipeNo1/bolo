@@ -27,6 +27,11 @@ def show(text, state="done"):
     _messages.put((text, state))
 
 
+def update(text, state):
+    """The same, for a message that changes every second: it isn't printed."""
+    _messages.put((text, state))
+
+
 @contextlib.contextmanager
 def hidden():
     """Keep the island out of a picture. Screen recorders lose it for a blink too."""

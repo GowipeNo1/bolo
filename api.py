@@ -1,10 +1,12 @@
 """Every call to Sarvam goes through here, so one place knows the key, the models and the cost."""
 import array
 import base64
+import errno
 import io
 import os
 import re
 import sys
+import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -17,9 +19,12 @@ from instant import same_letters
 PLANNER = "sarvam-105b"
 EYES = "glm5.3-flash"  # aims steadily in pixels; qwen38-27b switches between scales at random
 # Rupees before GST, from Sarvam's price list on 25 December 2026.
-HEAR_MINUTE, DICTATE_MINUTE, SPEAK_LETTER = 0.49, 0.50, 0.002
+HEAR_MINUTE, DICTATE_MINUTE, SPEAK_LETTER, READ_PAGE = 0.49, 0.50, 0.002, 0.50
 PER_MILLION = {PLANNER: (10, 0.25, 25), EYES: (13.5, 2.5, 45)}  # tokens in, tokens in from the cache, tokens out
 VOICES = {"bn-IN", "en-IN", "gu-IN", "hi-IN", "kn-IN", "ml-IN", "mr-IN", "od-IN", "pa-IN", "ta-IN", "te-IN"}
+
+READ_SECONDS = 120  # the longest to wait for a paper
+MOST_SPOKEN = 500  # letters of an answer that are said aloud
 
 client = None
 spent = 0.0  # rupees since Bolo started
@@ -35,9 +40,10 @@ def home():
     return folder
 
 
-def read_lines(path):
+def read_lines(path, errors="ignore"):
     """The lines of .env or names.txt, also when Notepad or PowerShell saved it as UTF-16."""
-    return path.read_text(encoding="utf-8-sig", errors="ignore").replace("\0", "").splitlines() if path.exists() else []
+    data = path.read_bytes() if path.exists() else b""
+    return data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", errors).replace("\0", "").splitlines()
 
 
 def load_key():
@@ -69,7 +75,10 @@ def connect():
 
 def save_line(path, line, replaces):
     """Add a line to a file, in place of those that `replaces` picks. Every other line stays as it is."""
-    kept = [old for old in read_lines(path) if not replaces(old)]
+    try:
+        kept = [old for old in read_lines(path, "strict") if not replaces(old)]
+    except UnicodeDecodeError:  # writing it back would lose letters
+        raise OSError(errno.EINVAL, f"open {path.name} in Notepad and save it as UTF-8 first") from None
     fresh = path.with_name(".env.new")  # swapped in when complete, so a crash can't lose anything. Git ignores this name
     fresh.write_text("\n".join([*kept, line]) + "\n", encoding="utf-8")
     os.replace(fresh, path)
@@ -124,9 +133,24 @@ def chat(model, system, user, **options):
     return response.choices[0].message.content or ""
 
 
+def read_paper(data, ending, kind):
+    """(the text on a photo or PDF, how many pages Sarvam couldn't read). The file's own name stays here."""
+    job = client.doc_ai.parse(file=[(f"paper{ending}", data, kind)], output_format="md")
+    end = time.monotonic() + READ_SECONDS
+    while (state := client.doc_ai.get_status(job_id=job.job_id)).status not in ("completed", "partially_completed"):
+        if state.status in ("failed", "rejected") or time.monotonic() > end:
+            raise OSError("Sarvam couldn't read that paper. Try a sharper photo.")
+        time.sleep(1)
+    charge((state.usage.pages_processed or 0) * READ_PAGE)
+    found = client.doc_ai.get_results(job_id=job.job_id)
+    pages = [page for document in found.documents for page in document.pages or []]
+    blocks = [block for page in pages for block in sorted(page.blocks or [], key=lambda b: b.reading_order or 0)]
+    return same_letters("\n".join(block.text for block in blocks if block.text)), state.usage.pages_failed or 0
+
+
 def speak(text, language):
     """The text as a spoken WAV, in the user's language when Sarvam has a voice for it."""
-    text = text[:300]
+    text = text[:MOST_SPOKEN]
     result = client.text_to_speech.convert(
         text=text, language_code=language if language in VOICES else "en-IN", model="bulbul:v4-flash",
         output_audio_codec="wav")

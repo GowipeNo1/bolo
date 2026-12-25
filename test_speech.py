@@ -14,6 +14,7 @@ from pathlib import Path
 import api
 import apps
 import bolo
+import recorder
 import win
 from overlay import show
 
@@ -22,7 +23,7 @@ NAMES = ["Kavin", "Mamita Baiju", "Thenmozhi", "Priya"]  # as if they were in na
 ALSO = {"Priya": ("प्रिया", "பிரியா")}  # right as well
 NEEDED = 0.9  # share of the lines, and of the names, that must be right
 TYPE, ENGLISH, DO = bolo.VK_TYPE, bolo.VK_ENGLISH, bolo.VK_DO
-KEYS = {TYPE: "Right Ctrl", ENGLISH: "F8", DO: "F9"}
+KEYS = bolo.KEYS
 # (key, line to read, words that must come out; a|b means either, expected commands for F9)
 LINES = [
     (TYPE, "நாளைக்கு காலைல பத்து மணிக்கு meeting இருக்கு", ["meeting|மீட்டிங்", "நாளை"]),
@@ -91,7 +92,7 @@ def record(numbers):
                     time.sleep(0.01)
                 print("  Skipped.")
                 break
-            sound = bolo.record_while_held(key, "Listening…")
+            sound = recorder.record(key, "Listening…", KEYS[key])
             if sound and api.measure(sound)[1] >= bolo.SILENCE:
                 place(number).write_bytes(sound)
                 print("  Kept.")

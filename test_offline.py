@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import wave
+import zlib
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace as Reply
@@ -20,6 +21,8 @@ import apps
 import bolo
 import instant
 import overlay
+import paper
+import recorder
 import screen
 import ui
 import win
@@ -455,7 +458,7 @@ def test_requests_from_start_to_end():
     win.program, win.window_class, win.is_held = lambda window: "brave", lambda window: "x", held.__contains__
     bolo.show = lambda text, state="done": shown.append((state, text))
     state = {"focused": FIELD, "sound": recording()}
-    ui.focused, bolo.record_while_held = lambda: state["focused"], lambda vk, label: held.clear() or state["sound"]
+    ui.focused, recorder.record = lambda: state["focused"], lambda vk, label, *_: held.clear() or state["sound"]
 
     def say(vk, **script):
         api.client, api.spent = Sarvam(**script), 0.0
@@ -548,11 +551,6 @@ def test_requests_from_start_to_end():
 def test_speaking_while_it_is_busy():
     typed, shown, held, waiting = [], [], set(), []
 
-    def until(condition):
-        for _ in range(500):
-            if condition():
-                break
-            time.sleep(0.01)
 
     def type_text(text, window, between):
         waiting.append([wav for _, _, wav in bolo.recorded])  # spoken while Sarvam was still thinking
@@ -568,7 +566,7 @@ def test_speaking_while_it_is_busy():
     win.is_held, ui.focused = held.__contains__, lambda: FIELD
     bolo.show = lambda text, state="done": shown.append((state, text))
     sounds = iter([b"one", b"two", b"eight"])
-    bolo.record_while_held = lambda vk, label: held.clear() or next(sounds)
+    recorder.record = lambda vk, label, *_: held.clear() or next(sounds)
     api.measure = lambda wav: (1.0, 3000)
 
     def slow(wav, words, english=False):
@@ -610,11 +608,11 @@ def test_speaking_while_it_is_busy():
     assert not bolo.recorded and shown[-1] == ("problem", "moved"), "and so does the mouse"
     api.dictate = dictate
 
-    def no_microphone(vk, label):
+    def no_microphone(vk, label, *_):
         held.clear()
         raise OSError("Sound: no device")
 
-    bolo.record_while_held = no_microphone
+    recorder.record = no_microphone
     held.add(bolo.VK_TYPE)
     bolo.recorded.append((bolo.VK_TYPE, 0, b"four"))
     bolo.turn()
@@ -622,31 +620,153 @@ def test_speaking_while_it_is_busy():
     win.stop.clear()
 
 
-def test_recording():
-    held, shown, clock = set(), [], {}
-    bolo.mci, bolo.winmm = lambda command: command.startswith("save") and bolo.SOUND.write_bytes(b"sound"), Reply(mciSendStringW=lambda *_: 0)
-    bolo.show, win.is_held = lambda text, state="done": shown.append(text), held.__contains__
+def until(condition):
+    for _ in range(500):
+        if condition():
+            break
+        time.sleep(0.01)
 
-    def record(let_go, escape=1000):
-        """Hold the key for so many pretend seconds, and press Esc after `escape` of them."""
-        def sleep(seconds):
-            clock["now"] += seconds
-            if clock["now"] >= let_go:
-                held.clear()
-            if clock["now"] >= escape:
-                win.stop.set()
 
-        clock["now"], bolo.time = 0.0, Reply(monotonic=lambda: clock["now"], sleep=sleep)
-        shown.clear(), win.stop.clear(), held.add(bolo.VK_TYPE)
-        return bolo.record_while_held(bolo.VK_TYPE, "Listening…")
+def pretend_microphone(keys, loud=lambda now: 0.5):
+    """Recording without a microphone. `keys` says for each moment which keys are down. Returns (what was shown, the pieces)."""
+    clock, shown, running, pieces = [0.0], [], {}, []
 
-    with tempfile.TemporaryDirectory() as folder:
-        bolo.SOUND = Path(folder) / "sound.wav"
-        assert record(2) == b"sound" and shown == ["Listening…"] and not bolo.SOUND.exists(), "the recording is deleted at once"
-        assert record(0.05) is None and "Too short" in shown[-1]
-        assert record(40) == b"sound" and "Let go" in shown[-1] and clock["now"] >= 40, "at the limit it says so, and keeps what it heard"
-        assert record(40, escape=5) is None and record(40, escape=35) is None and shown[-1] == "Cancelled.", "Esc also counts after the limit"
+    def finish(name):
+        pieces.append((round(running.pop(name), 1), round(clock[0], 1)))
+        return b"sound"
+
+    def sleep(seconds):
+        clock[0] += seconds
+        if win.VK_ESCAPE in keys(clock[0]):
+            win.stop.set()
+
     win.stop.clear()
+    recorder.time = Reply(monotonic=lambda: clock[0], sleep=sleep)
+    recorder.start, recorder.finish = lambda name: running.update({name: clock[0]}), finish
+    recorder.close, recorder.loudness = lambda name: running.pop(name, None), lambda name: loud(clock[0])
+    recorder.show = overlay.update = lambda text, state="done": shown.append(text)
+    win.is_held = lambda vk: vk in keys(clock[0])
+    return shown, pieces, running
+
+
+def test_recording():
+    def record(let_go, escape=1000, also=()):
+        shown, pieces, running = pretend_microphone(
+            lambda now: ({bolo.VK_TYPE, *also} if now < let_go else set()) | ({win.VK_ESCAPE} if now >= escape else set()))
+        sound = recorder.record(bolo.VK_TYPE, "Listening…", "Right Ctrl", send=len)
+        assert not running, "the microphone is free again"
+        return sound, shown[-1], pieces
+
+    assert record(2) == (b"sound", "Listening…", [(0, 2)])
+    assert record(0.1)[0] is None and "Too short" in record(0.1)[1]
+    sound, text, pieces = record(40)
+    assert sound == b"sound" and "let go" in text.lower() and pieces == [(0, 29)], "at the limit it says so, and keeps what it heard"
+    assert record(40, escape=5)[:2] == record(40, escape=35)[:2] == (None, "Cancelled."), "Esc also counts after the limit"
+    assert record(0.1, also=[0x43])[:2] == (None, "Ready."), "Ctrl+C with the right Ctrl key is not a tap"
+    win.stop.clear()
+
+
+def test_hands_free():
+    def record(end, loud=lambda now: 0.5, escape=1000, second=0.2, also=(), **options):
+        """Two taps, talk, and a third tap at `end`."""
+        shown, pieces, running = pretend_microphone(
+            lambda now: ({bolo.VK_TYPE, *also} if now < 0.1 or second <= now < second + 0.1 or end <= now < end + 0.1 else set())
+            | ({win.VK_ESCAPE} if now >= escape else set()), loud)
+        sent = recorder.record(bolo.VK_TYPE, "Listening…", "Right Ctrl", send=lambda wav: len(pieces), **options)
+        assert not running and (escape < 1000 or not win.is_held(bolo.VK_TYPE)), "the microphone and the key are free again"
+        return sent, pieces, shown
+
+    sent, pieces, shown = record(10)
+    assert sent == [1] and pieces == [(0, 10)], "the words during the taps are kept too"
+    assert "Listening… 0:09. Tap Right Ctrl to finish." in shown and len(shown) < 14, "it counts the seconds"
+    sent, pieces, _ = record(120)
+    assert sent == [1, 2, 3, 4, 5] and max(end - start for start, end in pieces) < 28.2, "without a pause it cuts in time"
+    assert all(abs(a[1] - b[0]) < 0.1 for a, b in zip(pieces, pieces[1:])) and pieces[-1][1] == 120, "nothing is missing"
+    pauses = lambda now: 0.02 if now % 10 > 9 else 0.6  # noqa: E731
+    _, pieces, _ = record(60, pauses)
+    assert [round(end) for _, end in pieces] == [19, 39, 59, 60]
+    assert all(end % 10 > 9.3 for _, end in pieces[:-1]), "it cuts in the pauses"
+    _, pieces, _ = record(1000, lambda now: 0.6 if now < 5 else 0.05)
+    assert 24.5 < pieces[-1][1] < 25.6, "it stops by itself when nobody talks"
+    assert 300 <= record(1000)[1][-1][1] < 301, "and after five minutes"
+    assert record(100, escape=50)[0] is None and record(100, may_go_on=lambda: False)[0] is None
+    assert record(10, second=0.8)[0] is None, "two slow taps are two taps"
+    for other in (0x43, 0x25, 1):
+        assert record(10, also=[other])[0] is None, "and Ctrl+C, Ctrl+Left or Ctrl+click twice is just that"
+    shown, pieces, _ = pretend_microphone(lambda now: {bolo.VK_TYPE} if now < 0.1 or 0.2 <= now < 40 else set())
+    assert recorder.record(bolo.VK_TYPE, "x", "Right Ctrl", send=len) == [5, 5] and pieces == [(0, 28), (28, 40)], "a slip, then a long hold"
+    shown, pieces, _ = pretend_microphone(lambda now: {bolo.VK_TYPE} | ({0x56} if now > 0.25 else set()) if now < 0.1 or 0.2 <= now < 0.4 else set())
+    assert recorder.record(bolo.VK_TYPE, "x", "Right Ctrl", send=len) is None and not pieces, "a tap, then Ctrl+V"
+    shown, pieces, _ = pretend_microphone(lambda now: {bolo.VK_TYPE, 0x43} if now < 0.1 else {bolo.VK_TYPE} if 0.2 <= now < 0.4 else set())
+    assert recorder.record(bolo.VK_TYPE, "x", "Right Ctrl", send=len) is None, "Ctrl+C, then a tap"
+    asked = iter([True, False])
+    assert record(100, may_go_on=lambda: next(asked))[0] is None, "in a password field later on"
+
+    def broken(*_):
+        raise OSError("Sound: device is gone")
+
+    for part in ("start", "finish"):
+        shown, pieces, running = pretend_microphone(lambda now: {bolo.VK_TYPE} if now < 0.1 or 0.2 <= now < 0.3 else set())
+        calls = iter([getattr(recorder, part), broken])
+        setattr(recorder, part, lambda name: next(calls)(name))
+        sent = recorder.record(bolo.VK_TYPE, "x", "Right Ctrl", send=len)
+        assert sent[0] == 5 and "gone" in str(sent[-1].exception()), "what was said before still arrives"
+    win.stop.clear()
+
+
+def test_hands_free_requests():
+    done, shown, held, sent = [], [], set(), []
+    quiet, field = recording(peak=0), [FIELD]
+
+    def record(vk, label, key_name, may_go_on, send):
+        held.clear()
+        return [send(piece) for piece in pieces] if may_go_on() else None
+
+    def dictate(wav, words, english=False):
+        time.sleep(0.05 if len(sent) == 0 else 0)  # the first answer comes last
+        sent.append(wav)
+        return names[wav]
+
+    pieces = [recording(seconds=1), quiet, recording(seconds=2)]
+    names = {pieces[0]: "First part.", pieces[2]: "Second part."}
+    recorder.record, api.dictate, api.hear = record, dictate, lambda wav, terms: (names[wav], "ta-IN")
+    win.is_held, win.process_id, ui.focused = held.__contains__, lambda window: 0, lambda: field[0]
+    bolo.write, bolo.do = lambda text, window: ("done", done.append(text) or text), lambda text, window: ("done", done.append(text) or text)
+    bolo.show = lambda text, state="done": shown.append((state, text))
+
+    def say(vk):
+        done.clear(), sent.clear(), held.add(vk), bolo.turn()
+        return done
+
+    assert say(bolo.VK_TYPE) == ["First part. Second part."] and quiet not in sent, "in order, in one go, without the silent piece"
+    assert say(bolo.VK_DO) == ["First part. Second part."], "a long request is one request"
+    names[pieces[0]] = ""
+    assert say(bolo.VK_TYPE) == ["Second part."]
+    names[pieces[2]] = ""
+    assert not say(bolo.VK_TYPE) and shown[-1] == ("problem", "I heard nothing.")
+    pieces[:] = [quiet]
+    assert not say(bolo.VK_TYPE) and "muted" in shown[-1][1]
+    pieces[:], field[0] = [recording(seconds=1)], FIELD._replace(password=True)
+    assert not say(bolo.VK_TYPE) and not sent and "password" in shown[-1][1], "nothing is sent, not even a piece"
+
+    pieces[:], field[0] = [recording(seconds=n) for n in (1, 2, 3)], FIELD
+    names.update(zip(pieces, ("One.", None, "Three.")))
+    api.dictate = lambda wav, words, english=False: names[wav] or 1 / 0
+    api.hear = lambda wav, terms: (names[wav] or 1 / 0, "ta-IN")
+    assert say(bolo.VK_TYPE) == ["One. [...] Three."] and "part is missing" in shown[-1][1], "one lost piece doesn't lose the rest"
+    assert not say(bolo.VK_DO) and shown[-1][0] == "problem", "but half a request isn't carried out"
+    names.update(dict.fromkeys(pieces))
+    assert not say(bolo.VK_TYPE) and shown[-1][0] == "problem"
+
+    recorder.record, field[0] = lambda *_: held.clear() or recording(), FIELD
+    held.add(bolo.VK_TYPE)
+    assert bolo.sarvam(lambda: until(lambda: bolo.recorded) or "planned") == "planned" and bolo.recorded, "it also listens while Sarvam plans"
+    bolo.recorded.clear()
+    try:
+        bolo.sarvam(lambda: win.stop.set() or time.sleep(0.2))
+        raise AssertionError("Esc didn't end the wait")
+    except screen.Stopped:
+        win.stop.clear()
 
 
 def test_full_screen():
@@ -680,6 +800,15 @@ def test_learned_words():
                              ("a", "me@example.com"), ("a -> b", "c"), ("...", "c")):
             assert not apps.learn(wrong, right), (wrong, right)
         assert apps.learn("byju raj", "Biju Raj") and apps.corrected("Byju Raj, Byju") == "Biju Raj, Baiju R", "the longer one first"
+        names.write_text("பிரபா\nअनिल = 98765 43210\n", encoding="utf-16")  # Notepad's "Unicode"
+        assert apps.learn("Byju", "Baiju") and names.read_text(encoding="utf-8") == "பிரபா\nअनिल = 98765 43210\nByju -> Baiju\n"
+        names.write_text("José\n", encoding="cp1252")
+        try:
+            apps.learn("Byju", "Baiju")
+            raise AssertionError("it can't be read without losing letters")
+        except OSError as error:
+            assert "UTF-8" in error.strerror and names.read_text(encoding="cp1252") == "José\n", "left alone"
+        names.write_text("Byju -> Baiju\n", encoding="utf-8")
         assert apps.learn("iphone", "iPhone") and apps.corrected("my iphone") == "my iPhone", "only the capitals may differ"
         assert apps.learn("back", r"C:\1") and apps.corrected("back") == r"C:\1", "taken literally"
 
@@ -692,6 +821,95 @@ def test_corrected_speech():
     bolo.show, win.process_id = lambda *_: None, lambda window: 0
     bolo.handle(bolo.VK_TYPE, 1, b""), bolo.handle(bolo.VK_DO, 1, b""), bolo.handle(bolo.VK_DO, 1, "about Byju's")
     assert seen == ["Baiju is here", "search Baiju", "about Byju's"], "what the user typed stays as it is"
+
+
+def test_paper_figures():
+    bill = ("மொத்தம்: ரூ. 1,606.50\nகடைசி தேதி: 05/01/2027 Rs. 75,000 on 09-01-2027, ₹2,350 by 8 जनवरी 2027 or December 14, 2026. "
+            "-₹50.00 off, 120 rupees, again ₹2,350. Phone 04-221-7785, 98765 43210, no 04/221/7785, ₹१२०")
+    assert paper.figures(bill) == ["ரூ. 1,606.50", "05/01/2027", "Rs. 75,000", "09-01-2027", "₹2,350", "8 जनवरी 2027", "December 14, 2026",
+                                   "-₹50.00", "120 rupees", "₹120"]
+    assert paper.figures("Clause 12 of 2019, page 3") == []
+    assert paper.figures("Loan of ₹2 lakh, Rs. 1.5 crore, ரூ. 3 லட்சம், ₹5 करोड़ है, Fee ₹500¹, Total-₹70, ₹8 lakhpati") == [
+        "₹2 lakh", "Rs. 1.5 crore", "ரூ. 3 லட்சம்", "₹5 करोड़", "₹500", "₹70", "₹8"]
+    text = "Pay Rs. 1,606.50 by 05/01/2027, 5:30. Then 03.12.2026 and 6.6% of 1,20,000"
+    assert not paper.invented("Pay 1606.50 by January 5, 2027 at 5.30. 3 December 2026, 6.6%, 120000", text)
+    assert paper.invented("Pay 1,660 in 15 days", text) == [15, 1660]
+    assert paper.invented("Pay 12.50", "Pay ₹50 before 12 January") == [12.5]
+
+
+def test_paper_pages():
+    page, tree = b"<< /Type /Page /Parent 1 0 R >>", b"<< /Type /Pages /Count 2 >>"
+    assert paper.pages(tree + page + b"<</Type/Page>>") == 2
+    assert paper.pages(b"<< /Type /ObjStm /N 3 >>\nstream\r\n" + zlib.compress(tree + page * 3) + b"\nendstream") == 3
+    assert paper.pages(b"%PDF nothing to count") is None and paper.pages(b"/ObjStm stream\nbroken") is None
+
+
+def test_paper():
+    asked, sent, answers, found = [], [], [], ("Bill 77. Pay ₹892.82 by 30/12/2026.", 0)
+
+    def ask(call, *values, **options):
+        sent.append(values)
+        return found if call is api.read_paper else answers.pop(0)
+
+    win.confirm, paper.show, answer = lambda question, window: asked.append(question) or answer[0], lambda *_: None, [False]
+    before = os.environ.pop("BOLO_LANGUAGE", None)
+    with tempfile.TemporaryDirectory() as folder:
+        photo, long, odd = (Path(folder) / name for name in ("my bill.JPG", "long.pdf", "odd.pdf"))
+        photo.write_bytes(b"x"), long.write_bytes(b"/Type /Page " * 6), odd.write_bytes(b"%PDF")
+        assert paper.explain(photo, ask)[0] == "problem" and not sent, "No means nothing is sent"
+        assert "1 page, about ₹0.55" in asked[0] and "my bill.JPG" in asked[0]
+        answer[0] = True
+        for wrong, word in ((long, "6 pages"), (Path(folder) / "note.txt", "PDF"), (Path(folder) / "gone.png", "open")):
+            state, text, _ = paper.explain(wrong, ask)
+            assert state == "problem" and word in text and not sent and len(asked) == 1, wrong
+        answers[:] = ["It asks for ₹892.82\nby 30/12/2026."]
+        assert paper.explain(photo, ask) == ("say", "It asks for ₹892.82 by 30/12/2026.\nOn the paper: ₹892.82 · 30/12/2026", "en-IN")
+        assert sent[0][1:] == (".jpg", "image/jpeg"), "the file's name stays here"
+        os.environ["BOLO_LANGUAGE"] = "ta-IN"
+        answers[:], sent[:] = ["Pay ₹982.82.", "Pay ₹892.82."], []
+        assert paper.explain(photo, ask)[1:] == ("Pay ₹892.82.\nOn the paper: ₹892.82 · 30/12/2026", "ta-IN")
+        assert "Tamil" in sent[1][1] and "982.82" in sent[2][2], "it gets one chance to correct a wrong number"
+        answers[:] = ["Pay ₹982.82.", "Pay ₹982.82."]
+        assert "can't find this on the paper: 982.82" in paper.explain(photo, ask)[1]
+        answers[:] = [""]
+        assert paper.explain(photo, ask)[0] == "problem"
+        assert paper.explain(photo, lambda *_, **__: (" ", 0))[0] == "problem"
+        found, answers[:] = (" ".join(f"₹{n}" for n in range(1, 60)) + " x" * paper.MOST_LETTERS, 1), ["Fine."]
+        lines = paper.explain(photo, ask)[1].splitlines()
+        assert "first part" in lines[1] and "1 page" in lines[2] and lines[3].endswith("₹40 · and 19 more"), "it says what is missing"
+        answers[:] = ["Fine."]
+        paper.explain(odd, ask)
+        assert "At most ₹10" in asked[-1]
+    os.environ.pop("BOLO_LANGUAGE", None)
+    if before is not None:
+        os.environ["BOLO_LANGUAGE"] = before
+
+
+def test_paper_request():
+    shown, spoken = [], []
+    paper.explain = lambda path, ask: ("say", "Pay it.\nOn the paper: ₹5", "ta-IN")
+    bolo.show, bolo.talk = lambda *message: shown.append(message), lambda *words: spoken.append(words)
+    bolo.handle(bolo.VK_DO, 1, Path("bill.png"))
+    assert shown[-1] == ("Pay it.\nOn the paper: ₹5", "say") and spoken == [("Pay it.", "ta-IN")]
+
+
+def test_read_paper():
+    def block(text, order):
+        return Reply(text=text, reading_order=order)
+
+    states, before = ["pending", "running", "completed"], api.spent
+    api.time = Reply(monotonic=lambda: 0, sleep=lambda _: None)
+    api.client = Reply(doc_ai=Reply(
+        parse=lambda file, output_format: Reply(job_id="j"),
+        get_status=lambda job_id: Reply(status=states.pop(0), usage=Reply(pages_processed=2, pages_failed=None)),
+        get_results=lambda job_id: Reply(documents=[Reply(pages=[Reply(blocks=[block("b", 2), block("a", 1), block(None, None)]), Reply(blocks=[block("c", 1)]), Reply(blocks=None)])])))
+    assert api.read_paper(b"", ".pdf", "application/pdf") == ("a\nb\nc", 0) and round(api.spent - before, 2) == 1
+    states[:] = ["failed"]
+    try:
+        api.read_paper(b"", ".pdf", "application/pdf")
+        raise AssertionError("it failed")
+    except OSError:
+        pass
 
 
 def test_settings():
@@ -743,6 +961,8 @@ def test_first_key():
         (Path(folder) / ".env").write_text("SARVAM_API_KEY=x\n", encoding="utf-16")
         del os.environ["SARVAM_API_KEY"]
         assert api.load_key() == "x", "Notepad and PowerShell can save it as UTF-16"
+        (Path(folder) / ".env").write_bytes(b"# note\n" + "SARVAM_API_KEY=y\n".encode("utf-16-le"))
+        assert api.load_key() == "y", "PowerShell's >> adds UTF-16 to a file that isn't"
         assert api.save_key("example_key_1234567890") and api.load_key() == "example_key_1234567890"
         del os.environ["SARVAM_API_KEY"]
         api.home = lambda: Path(folder) / "missing"
@@ -776,7 +996,7 @@ if __name__ == "__main__":
 
     win.send = win.move_mouse = win.confirm = os.startfile = apps.webbrowser.open = locked
     ui._text_pattern = lambda: None  # and must not read the field that the user is in
-    modules = (api, apps, bolo, instant, os, overlay, screen, ui, win)
+    modules = (api, apps, bolo, instant, os, overlay, paper, recorder, screen, ui, win)
     real = {(module, name): getattr(module, name) for module in modules for name in dir(module) if name != "__file__"}
     for name, test in list(globals().items()):
         if name.startswith("test_"):

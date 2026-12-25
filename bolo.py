@@ -4,9 +4,9 @@ Hold RIGHT CTRL and speak -> your words are typed where the cursor is, cleaned u
 Hold F8 and speak         -> the same, in English, whatever language you speak.
 Hold F9 and speak         -> it does what you asked: write, search, open, message, or work in the current window.
                              It sends Sarvam a picture of that window only when it needs to see it.
+Tap a key twice instead    -> it keeps listening without the key, until you tap it once more.
 Esc stops it. Closing Bolo's window quits, and so does Ctrl+C in a terminal.
 """
-import ctypes
 import os
 import re
 import sys
@@ -21,21 +21,24 @@ import api
 import apps
 import instant
 import overlay
+import paper
+import recorder
 import screen
 import ui
 import win
 from instant import pattern
 from overlay import show
+from recorder import mci, winmm
 
 VK_TYPE, VK_ENGLISH, VK_DO = 0xA3, 0x77, 0x78  # Right Ctrl, F8, F9
-MIN_SECONDS = 0.4  # ignore accidental taps
-MAX_SECONDS = 29  # Sarvam's simple speech request allows 30s
+GAP = "[...]"  # in the text, for a piece of a long recording that got lost
+KEYS = {VK_TYPE: "Right Ctrl", VK_ENGLISH: "F8", VK_DO: "F9"}
 SILENCE = 40  # out of 32767; a quiet microphone is louder than this, a muted one is not
 LABELS = {VK_TYPE: "Listening…", VK_ENGLISH: "Listening, for English…", VK_DO: "What should I do?"}
 SCRIPTS = {"TAMIL": "ta-IN", "DEVANAGARI": "hi-IN", "TELUGU": "te-IN", "KANNADA": "kn-IN", "MALAYALAM": "ml-IN",
            "BENGALI": "bn-IN", "GUJARATI": "gu-IN", "GURMUKHI": "pa-IN", "ORIYA": "od-IN"}
 MEDIA = {"volumeup", "volumedown", "mute", "playpause"}
-SOUND, VOICE = (Path(tempfile.gettempdir()) / name for name in ("bolo-heard.wav", "bolo-voice.wav"))
+VOICE = Path(tempfile.gettempdir()) / "bolo-voice.wav"
 
 # One command per line, checked by code, is how Freefall (MIT) plans:
 # https://github.com/walidboulanouar/freefall
@@ -119,65 +122,41 @@ WEEKDAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
 WORKS_IN = {"look", "type", "edit", "again", "key", "scroll"}  # steps that need another program's window
 MAX_COMMANDS = 6  # a model that repeats itself must not open twenty tabs
 
-winmm = ctypes.WinDLL("winmm")
-winmm.mciSendStringW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_void_p]
 last_text = ""  # kept in memory only, for "type it again"
-recorded = deque()  # (key, window, sound or typed text) of requests that are not handled yet
+recorded = deque()  # (key, window, sound, pieces on their way, typed text or paper) of requests that are not handled yet
 
 
-def mci(command):
-    error = winmm.mciSendStringW(command, None, 0, None)
-    if error:
-        text = ctypes.create_unicode_buffer(256)
-        winmm.mciGetErrorStringW(error, text, 256)
-        raise OSError(f"Sound: {text.value}")
-
-
-def loudness():
-    """How loud the microphone is right now, 0 to 1, on a scale where normal speech is about the middle."""
-    answer = ctypes.create_unicode_buffer(32)
-    winmm.mciSendStringW("status bolo level", answer, 32, None)
-    return min(1.0, (abs(int(answer.value or 0)) / 32767) ** 0.5 * 1.5)
-
-
-def record_while_held(vk, label):
-    """Return WAV bytes, or None for an accidental tap or Esc."""
-    winmm.mciSendStringW("close voice", None, 0, None)  # stop talking; an error only means it wasn't
+def hush():
+    """Stop talking, and forget what was said aloud."""
+    winmm.mciSendStringW("close voice", None, 0, None)  # an error only means it wasn't talking
     VOICE.unlink(missing_ok=True)
-    mci("open new type waveaudio alias bolo")
-    try:
-        mci("set bolo time format ms bitspersample 16 channels 1 samplespersec 16000 bytespersec 32000 alignment 2")
-        mci("record bolo")
-        start = time.monotonic()
-        show(label, "listening")
-        while win.is_held(vk) and not win.stop.is_set() and time.monotonic() - start < MAX_SECONDS:
-            overlay.level = loudness()
-            time.sleep(0.01)
-        seconds = time.monotonic() - start
-        mci("stop bolo")
-        if win.is_held(vk) and not win.stop.is_set():
-            show(f"I can only listen for {MAX_SECONDS} seconds. Let go, and I'll use what I heard.", "listening")
-        while win.is_held(vk):  # typing with the key down would trigger shortcuts
-            time.sleep(0.01)
-        if win.stop.is_set() or seconds < MIN_SECONDS:
-            show("Cancelled." if win.stop.is_set() else "Too short. Hold the key the whole time you speak, then let go.", "problem")
-            return None
-        mci(f'save bolo "{SOUND}"')
-        return SOUND.read_bytes()
-    finally:
-        overlay.level = 0.0
-        winmm.mciSendStringW("close bolo", None, 0, None)
-        SOUND.unlink(missing_ok=True)
+
+
+def understand(vk, wav):
+    """Send a recording to Sarvam. The answer comes later: the text, for F9 with its language."""
+    names = [p.name for p in apps.people().values()]
+    if vk == VK_DO:
+        return api.later(api.hear, wav, names[:15] + [name.title() for name in [*apps.BROWSERS, *apps.SITES, *apps.APPS]])
+    return api.later(api.dictate, wav, names, english=vk == VK_ENGLISH)
+
+
+def in_password_field(vk):
+    if vk == VK_DO or not (field := ui.focused()) or not field.password:
+        return False
+    show("That's a password field, so I didn't send what you said. Type it yourself.", "problem")
+    return True
 
 
 def listen():
-    """While a talk key is down, record. True when that gave something to handle."""
+    """While a talk key is down, or hands-free after two taps, record. True when that gave something to handle."""
     vk = next(filter(win.is_held, LABELS), None)
     if vk is None:
         return False
     window = win.user32.GetForegroundWindow()
+    hush()
     try:
-        wav = record_while_held(vk, LABELS[vk])
+        wav = recorder.record(vk, LABELS[vk], KEYS[vk], lambda: not in_password_field(vk),
+                              lambda piece: api.measure(piece)[1] >= SILENCE and understand(vk, piece))
     except OSError as error:  # no microphone; a request in progress goes on
         show(api.explain(error), "problem")
         while win.is_held(vk):
@@ -185,11 +164,12 @@ def listen():
         return False
     if wav is None:
         return False
-    if api.measure(wav)[1] < SILENCE:
+    if isinstance(wav, list):
+        wav = [answer for answer in wav if answer]  # without the silent pieces
+    if not wav or isinstance(wav, bytes) and api.measure(wav)[1] < SILENCE:
         show("Your microphone gave no sound. Is it muted?", "problem")
         return False
-    if vk != VK_DO and (field := ui.focused()) and field.password:
-        show("That's a password field, so I didn't send what you said. Type it yourself.", "problem")
+    if isinstance(wav, bytes) and in_password_field(vk):
         return False
     recorded.append((vk, window, wav))
     return True
@@ -210,7 +190,7 @@ def talk(text, language):
     """Say it aloud too, when BOLO_VOICE=on is in .env."""
     if os.environ.get("BOLO_VOICE", "").lower() == "on":
         sound = sarvam(api.speak, text, language)
-        winmm.mciSendStringW("close voice", None, 0, None)  # the last answer may still be playing
+        hush()  # the last answer may still be playing
         VOICE.write_bytes(sound)
         mci(f'open "{VOICE}" type waveaudio alias voice')
         mci("play voice")
@@ -441,10 +421,16 @@ def do(request, window):
 
 
 def handle(vk, window, wav):
-    """Carry out one recording, or one typed request."""
+    """Carry out one recording, one typed request, or explain one paper."""
     start, before = time.monotonic(), api.spent
     show("Thinking…", "thinking")
-    names, language = [p.name for p in apps.people().values()], None
+    language = None
+    if isinstance(wav, Path):
+        state, text, language = paper.explain(wav, sarvam)
+        show(text, state)
+        if state == "say":
+            talk(text.splitlines()[0], language)
+        return
     if vk == VK_DO and win.process_id(window) == os.getpid():  # asked in Bolo's own window: work in the one behind it
         window = win.behind(window) or window
         win.user32.SetForegroundWindow(window)
@@ -453,17 +439,29 @@ def handle(vk, window, wav):
         show(f"“{request}”", "thinking")
         state, text = do(request, window)
         language = script(text)
-    elif vk == VK_DO:
-        words = [name.title() for name in [*apps.BROWSERS, *apps.SITES, *apps.APPS]]
-        request, language = sarvam(api.hear, wav, names[:15] + words)
-        request = apps.corrected(request)
-        if request:
+    else:
+        answers, lost = [], None
+        for answer in wav if isinstance(wav, list) else [understand(vk, wav)]:
+            try:
+                answers.append(screen.wait(answer, keep_listening))
+            except screen.Stopped:
+                raise
+            except Exception as error:  # one piece of a long recording
+                answers.append(GAP)
+                lost = error
+        if lost and (vk == VK_DO or not any(answer and answer != GAP for answer in answers)):
+            raise lost  # half a request could do the wrong thing
+        if vk == VK_DO:
+            answers, languages = zip(*answers)
+            language = languages[0]
+        request = apps.corrected(" ".join(filter(None, answers)))
+        if request and vk == VK_DO:
             show(f"“{request}”", "thinking")
             state, text = do(request, window)
-    else:
-        request = apps.corrected(sarvam(api.dictate, wav, names, english=vk == VK_ENGLISH))
-        if request:
+        elif request:
             state, text = write(request, window)
+            if lost and state == "done":
+                state, text = "problem", f"A part is missing, where it says {GAP}: {api.explain(lost)}"
     if not request:
         state, text = "problem", "I heard nothing."
     show(text, state)
@@ -495,8 +493,7 @@ def typed(request):
 
 
 def finish():
-    winmm.mciSendStringW("close voice", None, 0, None)
-    VOICE.unlink(missing_ok=True)
+    hush()
     os._exit(0)  # the windows' thread would crash in a normal exit
 
 

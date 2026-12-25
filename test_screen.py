@@ -347,6 +347,16 @@ def check_window():
         own.add("x", "working")
     assert int(own.text.index("end").split(".")[0]) <= window.MOST_LINES + 2, "the transcript doesn't grow forever"
     own.clear()
+    picked, with_real = [""], (window.filedialog.askopenfilename, api.save_setting)
+    window.filedialog.askopenfilename, api.save_setting = lambda **_: picked[0], lambda *setting: saved.append(setting)
+    own.pick_paper()
+    assert asked == ["open brave"], "closing the file window asks for nothing"
+    picked[0] = "C:/papers/bill.png"
+    own.pick_paper()
+    assert asked.pop() == Path("C:/papers/bill.png")
+    own.languages.set("தமிழ்"), own.switch_language("தமிழ்")
+    assert saved.pop() == ("BOLO_LANGUAGE", "ta-IN")
+    window.filedialog.askopenfilename, api.save_setting = with_real
     learned, real = [], apps.learn
     apps.learn = lambda *words: learned.append(words) or words[0] != "bad"
     own.correct()

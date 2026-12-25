@@ -11,9 +11,11 @@ import time
 import tkinter as tk
 import webbrowser
 from pathlib import Path
+from tkinter import filedialog
 
 import api
 import apps
+import paper
 import win
 from overlay import DOTS
 
@@ -25,8 +27,7 @@ NAMES = {"ready": "Ready", "listening": "Listening", "thinking": "Thinking", "wo
          "say": "Bolo says", "problem": "Not done"}
 HOLD = "Hold F9 and say what you want,\nor type it below."
 KEYS = (("Right Ctrl", "Write what I say"), ("F8", "Write it in English"), ("F9", "Do what I ask"))
-TRY = ("YouTube-ல A R Rahman songs search பண்ணு", "Boss को mail करो, कल मैं leave पर हूँ", "இந்த form-ல city Madurai போடு",
-       "Make this polite")
+TRY = ("YouTube-ல A R Rahman songs search பண்ணு", "Boss को mail करो, कल मैं leave पर हूँ")
 RESULT_SECONDS = 8  # how long a result stays before the globe is ready again
 MOST_LINES = 400  # of transcript
 KEY_PAGE = "https://dashboard.sarvam.ai"
@@ -45,7 +46,7 @@ def globe():
 
 
 class Window:
-    """`ask(text)` gets what the user types, `stop()` and `close()` are the Stop button and the X."""
+    """`ask(request)` gets what the user types or the path of a paper, `stop()` and `close()` are the Stop button and the X."""
 
     def __init__(self, root, scale, ask, stop, close):
         self.scale, self.ask, self.asked = scale, ask, False
@@ -56,7 +57,7 @@ class Window:
                        for state, colour in DOTS.items()}
         self.top = top = tk.Toplevel(root, bg=BACK)
         top.title("Bolo")
-        top.minsize(self.px(900), self.px(560))
+        top.minsize(self.px(900), self.px(620))
         width, height = self.px(1040), self.px(660)
         top.geometry(f"{width}x{height}+{(top.winfo_screenwidth() - width) // 2}+{max(0, (top.winfo_screenheight() - height) // 3)}")
         top.protocol("WM_DELETE_WINDOW", close)
@@ -120,12 +121,22 @@ class Window:
             row.pack(anchor="w", pady=self.px(5))
             tk.Label(row, text=key, bg=LINE, fg=INK, font=("Segoe UI Semibold", 10), width=9, pady=self.px(5)).pack(side="left")
             self.label(row, does, 11).pack(side="left", padx=(self.px(12), 0))
-        self.label(side, "Hold the key, talk, let go.\nEsc stops everything.", 10, FAINT).pack(anchor="w", pady=(self.px(10), 0))
+        self.label(side, "Hold the key, talk, let go. Or tap it twice,\nand once more to finish. Esc stops everything.", 10, FAINT).pack(anchor="w", pady=(self.px(10), 0))
         self.label(side, "Things to say", 11, weight="bold").pack(anchor="w", pady=(self.px(24), self.px(4)))
         for example in TRY:
             self.label(side, example, 10, FAINT, wraplength=self.px(240)).pack(anchor="w", pady=self.px(2))
         bottom = tk.Frame(side, bg=BACK)
         bottom.pack(side="bottom", anchor="w")
+        papers = tk.Frame(bottom, bg=BACK)
+        papers.pack(anchor="w", pady=(0, self.px(10)))
+        self.button(papers, "Explain a paper", self.pick_paper).pack(side="left")
+        self.label(papers, "in", 10, FAINT).pack(side="left", padx=self.px(6))
+        self.languages = tk.StringVar(self.top, paper.LANGUAGES[paper.language()][1])
+        names = tk.OptionMenu(papers, self.languages, *(own for _, own in paper.LANGUAGES.values()), command=self.switch_language)
+        names.config(bg=LINE, fg=INK, activebackground=FAINT, activeforeground=BACK, relief="flat", bd=0, font=("Nirmala UI", 10),
+                     highlightthickness=1, highlightbackground=LINE, highlightcolor=READY, cursor="hand2")
+        names["menu"].config(bg=LINE, fg=INK, activebackground=READY, activeforeground=BACK, bd=0, font=("Nirmala UI", 10))
+        names.pack(side="left")
         self.aloud = tk.BooleanVar(self.top, os.environ.get("BOLO_VOICE", "").lower() == "on")
         tk.Checkbutton(bottom, text="Say answers aloud", variable=self.aloud, command=self.switch_voice, bg=BACK, fg=INK,
                        selectcolor=LINE, activebackground=BACK, activeforeground=INK, font=("Nirmala UI", 10), bd=0,
@@ -253,11 +264,22 @@ class Window:
         except OSError as error:
             self.add(f"I couldn't save that: {error.strerror}", "problem")
 
-    def switch_voice(self):
+    def save(self, name, value):
         try:
-            api.save_setting("BOLO_VOICE", "on" if self.aloud.get() else "off")
+            api.save_setting(name, value)
         except OSError as error:
             self.add(f"I couldn't save that: {error.strerror}", "problem")
+
+    def switch_voice(self):
+        self.save("BOLO_VOICE", "on" if self.aloud.get() else "off")
+
+    def switch_language(self, chosen):
+        self.save("BOLO_LANGUAGE", next(code for code, (_, own) in paper.LANGUAGES.items() if own == chosen))
+
+    def pick_paper(self):
+        kinds = " ".join(f"*{ending}" for ending in paper.KINDS)
+        if picked := filedialog.askopenfilename(parent=self.top, title="Pick a bill, a letter or a notice", filetypes=[("Photo or PDF", kinds)]):
+            self.ask(Path(picked))
 
     def edit_names(self):
         names = api.home() / "names.txt"
