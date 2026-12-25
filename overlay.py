@@ -11,10 +11,13 @@ import win
 from win import user32
 
 DOTS = {"listening": "#ff5a5f", "thinking": "#ffb020", "working": "#4c8dff", "done": "#3ecf8e",
-        "say": "#b18cff", "problem": "#ff9f43"}
+        "say": "#b18cff", "problem": "#ff9f43", "ready": "#f5a623"}
 BUSY = ("listening", "thinking", "working")  # stay until something replaces them, with a blinking dot
 BACK, INK, FAINT = "#17181c", "#ffffff", "#a4a9b3"
 WIDTH, LONGEST = 520, 420  # pixels at normal scaling, letters
+
+level = 0.0  # how loud the user is speaking, 0 to 1
+closed = threading.Event()  # the user closed Bolo's window
 
 _messages = queue.SimpleQueue()
 _window = None
@@ -39,15 +42,24 @@ def hidden():
             user32.SetWindowDisplayAffinity(_window, 0)
 
 
-def start():
-    """Prepare the bubble. Without it, Bolo still works and reports in the terminal."""
+def start(ask=None):
+    """Prepare the bubble, and with `ask` also Bolo's own window, which calls it with each typed request.
+
+    Without them, Bolo still works and reports in the terminal. Returns False when they can't be shown.
+    """
     ready = threading.Event()
-    threading.Thread(target=_run, args=(ready,), daemon=True).start()
+    threading.Thread(target=_run, args=(ready, ask), daemon=True).start()
     if not ready.wait(8):
         print("  The bubble couldn't start, so watch this window instead.")
+    return ready.is_set()
 
 
-def _run(ready):
+def _close():
+    win.stop.set()
+    closed.set()
+
+
+def _run(ready, ask):
     """Everything about the window happens in this one thread, as tkinter needs."""
     global _window
     import tkinter as tk
@@ -73,6 +85,10 @@ def _run(ready):
     win.dwmapi.DwmSetWindowAttribute(_window, 33, ctypes.byref(ctypes.c_int(2)), 4)  # rounded corners
     if user32.GetForegroundWindow() != in_front:
         user32.SetForegroundWindow(in_front)  # a new window takes the keyboard once; give it back
+    own = None
+    if ask:
+        from window import Window
+        own = Window(root, scale, ask, win.stop.set, _close)
     now = {"state": "done", "hide": None, "beat": 0}
 
     def opacity(value):
@@ -94,7 +110,7 @@ def _run(ready):
         hint.pack(anchor="w") if state == "working" else hint.pack_forget()
         root.update_idletasks()
         place()
-        opacity(245)
+        opacity(0 if own and user32.GetForegroundWindow() == own.handle else 245)  # its own window shows it already
         if now["hide"]:
             root.after_cancel(now["hide"])
         now["hide"] = None if state in BUSY else root.after(max(3500, 70 * len(text)), opacity, 0)
@@ -104,11 +120,15 @@ def _run(ready):
         latest = None
         while not _messages.empty():
             latest = _messages.get()
+            if own:
+                own.add(*latest)
         if latest:
             present(*latest)
         now["beat"] = (now["beat"] + 1) % 24
         if now["state"] in BUSY:
             dot.config(fg=DOTS[now["state"]] if now["beat"] < 12 else BACK)
+        if own:
+            own.tick(0.04, level)
 
     tick()
     ready.set()

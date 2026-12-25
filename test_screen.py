@@ -282,6 +282,49 @@ def check_bubble():
     assert win.user32.GetForegroundWindow() == in_front and win.window_rect(bubble)[2] < width
 
 
+def check_window():
+    print("0. Bolo's own window")
+    import tkinter
+
+    import window
+    asked, stopped, saved = [], [], []
+    root = tkinter.Tk()
+    root.withdraw()
+    own = window.Window(root, root.winfo_fpixels("1i") / 96, asked.append, lambda: stopped.append(1), root.destroy)
+    own.line.insert(0, "  open brave ")
+    own.send(), own.send()
+    assert asked == ["open brave"] and not own.line.get(), "Enter sends it once, and an empty line sends nothing"
+    for text, state in (("What should I do?", "listening"), ("Thinking…", "thinking"), ("“open brave”", "thinking"),
+                        ("open brave", "working"), ("I opened it. 😀", "done"), ("I'll be late.", "done")):
+        own.add(text, state)
+        for level in (0.0, 0.5, 1.0):
+            own.tick(0.04, level)
+            root.update()
+        assert own.word.cget("text") == window.NAMES[state] and (own.stopper.cget("state") == "disabled") == (state == "done")
+        own.stopper.invoke()
+    assert own.text.get("1.0", "end").split("\n")[:4] == ["“open brave”", "open brave", "I opened it. 😀", "I'll be late."]
+    assert len(stopped) == 4, "Stop works while Bolo is busy, and only then"
+    own.since -= window.RESULT_SECONDS + 1
+    own.tick(0.04, 0.0)
+    assert own.word.cget("text") == "Ready"
+    for _ in range(window.MOST_LINES + 50):
+        own.add("x", "working")
+    assert int(own.text.index("end").split(".")[0]) <= window.MOST_LINES + 2, "the transcript doesn't grow forever"
+    own.clear()
+    with_real, api.save_setting = api.save_setting, lambda *setting: saved.append(setting)
+    own.aloud.set(True), own.switch_voice()
+    api.save_setting = with_real
+    assert saved == [("BOLO_VOICE", "on")] and not own.text.get("1.0", "end").strip()
+    under = win.behind(own.handle)
+    assert under is None or under != own.handle and win.process_id(under) != win.process_id(own.handle)
+    own.add("", "ready")
+    own.tick(1, 0.0)
+    drawn = own.turn
+    own.tick(0.04, 0.0)
+    assert own.turn == drawn, "it rests while nothing happens"
+    root.destroy()
+
+
 def check_native():
     print("2. A native app: steps Windows can confirm need only one look")
     with Window("native") as window:
@@ -514,7 +557,7 @@ if __name__ == "__main__":
         CONFIRM, SEND, win.send = win.confirm, win.send, only_practice
         win.KEYS |= {"escape": win.VK_ESCAPE, "y": 0x59, "talk": 0x87}  # F24 plays the talk key, so a running Bolo doesn't hear it
         win.watch_for_stop((*bolo.LABELS, win.KEYS["talk"]))
-        checks = [check_bubble, check_native, check_cover, check_browser, check_address, check_files]
+        checks = [check_window, check_bubble, check_native, check_cover, check_browser, check_address, check_files]
         chosen = [check for check in checks if check.__name__ in sys.argv]
         for check in [check_live] if "--live" in sys.argv else chosen or checks:
             for _ in range(3):

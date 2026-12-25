@@ -140,7 +140,6 @@ def test_links():
         "# my list\nMamita Baiju\nAmma = +91 98765 43210, amma@example.com\nRavi = 098765 43211  # work\nBoss = boss7@example.com\n"
         "Bad = 123\nThatha 98765 43212\nChitti: chitti@example.com\nRoom 101\n+91 98765 43213\nMama 98765.43214\nMami 98765–43215\n", encoding="utf-8-sig")
     original, apps.__file__ = apps.__file__, str(folder / "apps.py")
-    apps.people.cache_clear()
     try:
         assert [p.name for p in apps.people().values()] == [
             "Mamita Baiju", "Amma", "Ravi", "Boss", "Bad", "Thatha", "Chitti", "Room 101", "Mama", "Mami"], "names go to Sarvam, numbers never"
@@ -160,7 +159,6 @@ def test_links():
             pass
     finally:
         apps.__file__ = original
-        apps.people.cache_clear()
         (folder / "names.txt").unlink()
         folder.rmdir()
 
@@ -505,12 +503,32 @@ def test_requests_from_start_to_end():
     state["focused"] = FIELD._replace(kind="document", read_only=True)
     say(bolo.VK_DO, heard="ok-னு type பண்ணி send பண்ணு", replies=['type "ok"\nlook'])
     assert not typed and len(looked) == 1 and shown[-1][0] == "problem"
+    with_id, win.process_id = win.process_id, lambda window: 1
     state["focused"], fronts = FIELD, iter([1])  # in front while speaking; the user goes to window 2 after that
     with_real, win.user32 = win.user32, Reply(GetForegroundWindow=lambda: next(fronts, 2))
     win.front = lambda: (1, "")
     say(bolo.VK_DO, heard="send button அழுத்து", replies=["look"])
     assert len(looked) == 1 and "switched" in shown[-1][1], "it must not start clicking in another window"
     assert bolo.scroll(5, 1)[0] == "problem"
+    # A typed request works in the window behind Bolo's own, and nothing is recorded.
+    turned_to, win.behind = [], lambda window: 7
+    win.user32 = Reply(GetForegroundWindow=lambda: 5, SetForegroundWindow=turned_to.append)
+    win.process_id = lambda window: os.getpid() if window == 5 else 1
+    api.client = Sarvam()
+    bolo.typed("open brave")
+    bolo.turn()
+    assert opened == ["brave.exe"] and turned_to == [7] and not api.client.calls and not bolo.recorded
+    win.behind = lambda window: None
+    for request in ("scroll down", "undo", "type it again"):
+        bolo.typed(request)
+        bolo.turn()
+        assert not typed and "Open the window" in shown[-1][1], "it must not work in its own window"
+    pressed, win.press = [], lambda combo: pressed.append(combo)
+    bolo.typed("volume up")
+    bolo.turn()
+    assert set(pressed) == {"volumeup"}, "sound works from anywhere"
+    assert bolo.script("Name போட்டுட்டேன்") == "ta-IN" and bolo.script("हो गया") == "hi-IN" and bolo.script("Done 😀") == "en-IN"
+    win.process_id = with_id
     win.user32, state["focused"] = with_real, FIELD._replace(kind="document", read_only=True)
     say(bolo.VK_DO, heard="command prompt open பண்ணி dir type பண்ணு", replies=["open command prompt\nlook"])
     assert not opened and len(looked) == 1 and shown[-1][0] == "say"
@@ -630,6 +648,19 @@ def test_recording():
         assert record(40) == b"sound" and "Let go" in shown[-1] and clock["now"] >= 40, "at the limit it says so, and keeps what it heard"
         assert record(40, escape=5) is None and record(40, escape=35) is None and shown[-1] == "Cancelled.", "Esc also counts after the limit"
     win.stop.clear()
+
+
+def test_settings():
+    with tempfile.TemporaryDirectory() as folder:
+        with_file, api.__file__ = api.__file__, str(Path(folder) / "api.py")
+        env, before = Path(folder) / ".env", os.environ.get("BOLO_VOICE")
+        env.write_text("# a note\nSARVAM_API_KEY=example\nBOLO_VOICE=off\n# BOLO_VOICE=x\n", encoding="utf-8-sig")
+        api.save_setting("BOLO_VOICE", "on")
+        assert env.read_text(encoding="utf-8") == "# a note\nSARVAM_API_KEY=example\n# BOLO_VOICE=x\nBOLO_VOICE=on\n"
+        assert os.environ.pop("BOLO_VOICE") == "on" and os.listdir(folder) == [".env"]
+        if before is not None:
+            os.environ["BOLO_VOICE"] = before
+        api.__file__ = with_file
 
 
 def test_errors_in_plain_words():

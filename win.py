@@ -29,6 +29,7 @@ AGENT_KEYS = {
 
 POINTER_SLACK = 12  # pixels; more than this means the user took the mouse
 QUESTION = "Bolo"  # title of the yes/no box
+DESKTOP = {"Progman", "WorkerW", "Shell_TrayWnd"}  # window classes
 TOO_QUICK = 0.5  # seconds; nobody reads the question this fast, so it was a key meant for something else
 
 stop = threading.Event()  # set when the user presses Esc, or takes over while Bolo works in a window
@@ -53,7 +54,7 @@ declare(
     GetWindow=(HWND, HWND, UINT), GetAncestor=(HWND, HWND, UINT), WindowFromPoint=(HWND, wintypes.POINT),
     GetClassNameW=(INT, HWND, wintypes.LPWSTR, INT), FindWindowW=(HWND, TEXT, TEXT),
     PostMessageW=(INT, HWND, UINT, ctypes.c_size_t, ctypes.c_ssize_t),
-    IsWindowVisible=(INT, HWND), GetWindowLongW=(wintypes.LONG, HWND, INT), SetWindowLongW=(wintypes.LONG, HWND, INT, wintypes.LONG),
+    IsWindowVisible=(INT, HWND), IsIconic=(INT, HWND), GetWindowTextLengthW=(INT, HWND), GetWindowLongW=(wintypes.LONG, HWND, INT), SetWindowLongW=(wintypes.LONG, HWND, INT, wintypes.LONG),
     SetWindowPos=(INT, HWND, HWND, INT, INT, INT, INT, UINT), SetLayeredWindowAttributes=(INT, HWND, DWORD, ctypes.c_ubyte, DWORD),
     SetWindowDisplayAffinity=(INT, HWND, DWORD), MonitorFromWindow=(HANDLE, HWND, DWORD), GetMonitorInfoW=(INT, HANDLE, HANDLE),
     GetWindowRect=(INT, HWND, HANDLE), GetDC=(HANDLE, HWND), ReleaseDC=(INT, HWND, HANDLE), GetCursorPos=(INT, HANDLE),
@@ -193,6 +194,18 @@ def front():
     """The window in front, and what it shows."""
     window = user32.GetForegroundWindow()
     return window, window_title(window)
+
+
+def behind(window):
+    """The next window under this one that the user can work in, or None."""
+    under, hidden = window, DWORD()
+    while under := user32.GetWindow(under, 2):
+        dwmapi.DwmGetWindowAttribute(under, 14, ctypes.byref(hidden), 4)  # open according to Windows, but not on screen
+        if (user32.IsWindowVisible(under) and not user32.IsIconic(under) and not hidden.value
+                and not user32.GetWindowLongW(under, -20) & 0x80 and process_id(under) != os.getpid()
+                and user32.GetWindowTextLengthW(under) and window_class(under) not in DESKTOP):
+            return under
+    return None
 
 
 def wait_for_new(before, most=5.0, settle=1.5):

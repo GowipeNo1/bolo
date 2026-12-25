@@ -97,7 +97,6 @@ def starter(name, browser="default"):
     return ("run", f"shell:AppsFolder\\{entry}") if entry else None
 
 
-@functools.cache
 def people():
     """names.txt, the user's own list. 'Amma = 98765 43210, amma@example.com'; a line with only a name teaches spelling."""
     path, found = Path(__file__).with_name("names.txt"), {}

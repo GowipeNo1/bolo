@@ -38,6 +38,17 @@ def connect():
     client = SarvamAI(api_subscription_key=key, timeout=30)
 
 
+def save_setting(name, value):
+    """Use a setting now, and keep it in .env for the next start. Every other line stays as it is."""
+    os.environ[name] = value
+    env = Path(__file__).with_name(".env")
+    lines = env.read_text(encoding="utf-8-sig").splitlines() if env.exists() else []
+    kept = [line for line in lines if line.partition("=")[0].strip() != name]
+    fresh = env.with_name(".env.new")  # swapped in when complete, so a crash can't lose the key
+    fresh.write_text("\n".join([*kept, f"{name}={value}"]) + "\n", encoding="utf-8")
+    os.replace(fresh, env)
+
+
 def charge(rupees):
     global spent
     spent += rupees

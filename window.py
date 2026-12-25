@@ -1,0 +1,227 @@
+"""Bolo's own window: a globe of letters that shows what Bolo is doing, the keys, a transcript and a line to type in.
+
+The look has two inspirations: the one-word states of OpenAI's Skydive and the dark cockpit of Open Ultron.
+Everything here runs in the bubble's thread, because tkinter needs one thread for everything.
+"""
+import ctypes
+import math
+import os
+import shutil
+import time
+import tkinter as tk
+from pathlib import Path
+
+import api
+import win
+from overlay import DOTS
+
+BACK, LINE, INK, FAINT = "#12110f", "#2c2923", "#f6efe3", "#a39a8a"
+READY = DOTS["ready"]
+LETTERS = "அஆஇஎகசதமழறअआइकगतमशहఅఆఇకమಅಆಇಕಮഅആഇകമঅআকমশઅઆકમશਅਕਮਸଅଆକମABOLO"
+COUNT, LEVELS = 170, 12  # letters on the globe, shades from its far side to its near side
+NAMES = {"ready": "Ready", "listening": "Listening", "thinking": "Thinking", "working": "Working", "done": "Done",
+         "say": "Bolo says", "problem": "Not done"}
+HOLD = "Hold F9 and say what you want,\nor type it below."
+KEYS = (("Right Ctrl", "Write what I say"), ("F8", "Write it in English"), ("F9", "Do what I ask"))
+TRY = ("YouTube-ல A R Rahman songs search பண்ணு", "Boss को mail करो, कल मैं leave पर हूँ", "இந்த form-ல city Madurai போடு",
+       "Make this polite")
+RESULT_SECONDS = 8  # how long a result stays before the globe is ready again
+MOST_LINES = 400  # of transcript
+
+
+def blend(front, back, share):
+    """`share` of the first colour over the second."""
+    pairs = zip(bytes.fromhex(front[1:]), bytes.fromhex(back[1:]))
+    return "#" + "".join(f"{round(a * share + b * (1 - share)):02x}" for a, b in pairs)
+
+
+def globe():
+    """(longitude, height) of evenly spread points on a ball."""
+    return [(i * math.pi * (3 - math.sqrt(5)), 1 - 2 * (i + 0.5) / COUNT) for i in range(COUNT)]
+
+
+class Window:
+    """`ask(text)` gets what the user types, `stop()` and `close()` are the Stop button and the X."""
+
+    def __init__(self, root, scale, ask, stop, close):
+        self.scale, self.ask, self.asked = scale, ask, False
+        self.waited, self.drawn = 0.0, ""  # seconds since the last picture, and the state it showed
+        self.state, self.since, self.turn, self.beat, self.swell = "ready", 0.0, 0.0, 0.0, 0.0
+        self.shades = {state: [blend(colour, BACK, 0.12 + 0.88 * (level / (LEVELS - 1)) ** 1.6) for level in range(LEVELS)]
+                       for state, colour in DOTS.items()}
+        self.top = top = tk.Toplevel(root, bg=BACK)
+        top.title("Bolo")
+        top.minsize(self.px(900), self.px(560))
+        width, height = self.px(1040), self.px(660)
+        top.geometry(f"{width}x{height}+{(top.winfo_screenwidth() - width) // 2}+{max(0, (top.winfo_screenheight() - height) // 3)}")
+        top.protocol("WM_DELETE_WINDOW", close)
+        self.picture = self.icon()
+        top.iconphoto(True, self.picture)
+        top.columnconfigure(1, weight=1)
+        top.rowconfigure(0, weight=1)
+        self.build_keys()
+        self.build_globe(stop)
+        self.build_transcript()
+        self.build_line()
+        top.update()
+        self.handle = win.user32.GetAncestor(top.winfo_id(), 2)
+        colour = int.from_bytes(bytes.fromhex(BACK[1:]), "little")
+        for setting, value in ((20, 1), (34, colour), (35, colour)):  # dark title bar; its border and colour on Windows 11
+            win.dwmapi.DwmSetWindowAttribute(self.handle, setting, ctypes.byref(ctypes.c_int(value)), 4)
+        top.lift()
+        top.focus_force()
+        self.line.focus_set()
+
+    def px(self, pixels):
+        return int(pixels * self.scale)
+
+    def label(self, parent, text="", size=11, colour=INK, weight="normal", **options):
+        return tk.Label(parent, text=text, bg=BACK, fg=colour, font=("Nirmala UI", size, weight), justify="left", **options)
+
+    def button(self, parent, text, command):
+        made = tk.Button(parent, text=text, command=command, bg=LINE, fg=INK, activebackground=FAINT, activeforeground=BACK,
+                         relief="flat", bd=0, padx=self.px(12), pady=self.px(4), font=("Nirmala UI", 10), cursor="hand2",
+                         highlightthickness=1, highlightbackground=LINE, highlightcolor=READY)
+        made.bind("<Return>", lambda _: command())
+        return made
+
+    @staticmethod
+    def icon():
+        """Three bars of sound on a marigold square."""
+        picture = tk.PhotoImage(width=32, height=32)
+        picture.put(READY, to=(0, 0, 32, 32))
+        for left, tall in ((7, 8), (14, 18), (21, 12)):
+            picture.put(BACK, to=(left, 16 - tall // 2, left + 4, 16 + tall // 2))
+        return picture
+
+    def build_keys(self):
+        side = tk.Frame(self.top, bg=BACK)
+        side.grid(row=0, column=0, sticky="ns", padx=(self.px(28), 0), pady=self.px(24))
+        self.label(side, "Bolo", 26, weight="bold").pack(anchor="w")
+        self.label(side, "Speak the way you talk.", 11, FAINT).pack(anchor="w", pady=(0, self.px(22)))
+        for key, does in KEYS:
+            row = tk.Frame(side, bg=BACK)
+            row.pack(anchor="w", pady=self.px(5))
+            tk.Label(row, text=key, bg=LINE, fg=INK, font=("Segoe UI Semibold", 10), width=9, pady=self.px(5)).pack(side="left")
+            self.label(row, does, 11).pack(side="left", padx=(self.px(12), 0))
+        self.label(side, "Hold the key, talk, let go.\nEsc stops everything.", 10, FAINT).pack(anchor="w", pady=(self.px(10), 0))
+        self.label(side, "Things to say", 11, weight="bold").pack(anchor="w", pady=(self.px(24), self.px(4)))
+        for example in TRY:
+            self.label(side, example, 10, FAINT, wraplength=self.px(240)).pack(anchor="w", pady=self.px(2))
+        bottom = tk.Frame(side, bg=BACK)
+        bottom.pack(side="bottom", anchor="w")
+        self.aloud = tk.BooleanVar(self.top, os.environ.get("BOLO_VOICE", "").lower() == "on")
+        tk.Checkbutton(bottom, text="Say answers aloud", variable=self.aloud, command=self.switch_voice, bg=BACK, fg=INK,
+                       selectcolor=LINE, activebackground=BACK, activeforeground=INK, font=("Nirmala UI", 10), bd=0,
+                       highlightthickness=1, highlightbackground=BACK, highlightcolor=READY).pack(anchor="w", pady=(0, self.px(8)))
+        self.button(bottom, "Names and contacts", self.edit_names).pack(anchor="w")
+
+    def build_globe(self, stop):
+        middle = tk.Frame(self.top, bg=BACK)
+        middle.grid(row=0, column=1, sticky="nsew", pady=self.px(24))
+        self.sky = tk.Canvas(middle, bg=BACK, highlightthickness=0, width=self.px(300), height=self.px(300))
+        self.sky.pack(fill="both", expand=True)
+        self.points = [(*point, self.sky.create_text(0, 0, text=LETTERS[i % len(LETTERS)], font=("Nirmala UI", 9 + i % 3 * 2)))
+                       for i, point in enumerate(globe())]
+        self.word = self.label(middle, "Ready", 22, weight="bold")
+        self.word.pack()
+        self.detail = tk.Label(middle, text=HOLD, bg=BACK, fg=FAINT, font=("Nirmala UI", 11), height=4, anchor="n",
+                               wraplength=self.px(360))
+        self.detail.pack(pady=(self.px(4), 0))
+        self.stopper = self.button(middle, "Stop", stop)
+        self.stopper.pack()
+
+    def build_transcript(self):
+        side = tk.Frame(self.top, bg=BACK)
+        side.grid(row=0, column=2, sticky="ns", padx=(0, self.px(28)), pady=self.px(24))
+        head = tk.Frame(side, bg=BACK)
+        head.pack(fill="x", pady=(self.px(10), self.px(8)))
+        self.label(head, "Transcript", 11, weight="bold").pack(side="left")
+        self.button(head, "Clear", self.clear).pack(side="right")
+        self.text = tk.Text(side, width=34, height=5, bg=BACK, fg=INK, font=("Nirmala UI", 10), wrap="word", bd=0, state="disabled",
+                            highlightthickness=0, selectbackground=LINE, selectforeground=INK, spacing3=self.px(3), cursor="arrow")
+        self.text.pack(fill="both", expand=True)
+        self.text.tag_config("asked", font=("Nirmala UI", 11, "bold"), spacing1=self.px(12))
+        self.text.tag_config("step", foreground=FAINT, lmargin1=self.px(12), lmargin2=self.px(12))
+        for state in ("done", "say", "problem"):
+            self.text.tag_config(state, foreground=blend(DOTS[state], INK, 0.7), lmargin1=self.px(12), lmargin2=self.px(12))
+        self.text.tag_config("alone", lmargin1=0, lmargin2=0, spacing1=self.px(12))
+        self.cost = self.label(side, "", 10, FAINT, wraplength=self.px(240))
+        self.cost.pack(anchor="w", pady=(self.px(8), 0))
+
+    def build_line(self):
+        bar = tk.Frame(self.top, bg=BACK, highlightthickness=1, highlightbackground=LINE)
+        bar.grid(row=1, column=0, columnspan=3, sticky="ew", padx=self.px(28), pady=(0, self.px(24)))
+        self.line = tk.Entry(bar, bg=BACK, fg=INK, insertbackground=READY, font=("Nirmala UI", 13), bd=0, highlightthickness=0,
+                             selectbackground=READY, selectforeground=BACK)
+        self.line.pack(side="left", fill="x", expand=True, padx=self.px(14), pady=self.px(10))
+        self.line.bind("<Return>", lambda _: self.send())
+        self.line.bind("<FocusIn>", lambda _: bar.config(highlightbackground=READY))
+        self.line.bind("<FocusOut>", lambda _: bar.config(highlightbackground=LINE))
+        self.button(bar, "Do it", self.send).pack(side="right", padx=self.px(8))
+
+    def send(self):
+        if request := self.line.get().strip():
+            self.line.delete(0, "end")
+            self.ask(request)
+
+    def switch_voice(self):
+        try:
+            api.save_setting("BOLO_VOICE", "on" if self.aloud.get() else "off")
+        except OSError as error:
+            self.add(f"I couldn't save that: {error.strerror}", "problem")
+
+    def edit_names(self):
+        names = Path(__file__).with_name("names.txt")
+        try:
+            if not names.exists():
+                shutil.copy(names.with_name("names.example.txt"), names)
+            os.startfile(names)
+        except OSError as error:
+            self.add(f"I couldn't open names.txt: {error.strerror}", "problem")
+
+    def clear(self):
+        self.text.config(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.config(state="disabled")
+
+    def add(self, text, state):
+        """A message from Bolo: on the globe, and in the transcript when it is worth keeping."""
+        if state == "listening" and win.process_id(win.user32.GetForegroundWindow()) == os.getpid():
+            self.line.focus_set()  # what is said lands here, not on a button
+        self.state, self.since = state, time.monotonic()
+        self.word.config(text=NAMES[state], fg=INK if state == "ready" else blend(DOTS[state], INK, 0.75))
+        self.detail.config(text=HOLD if state == "ready" else "" if text.rstrip("…") == NAMES[state] else text if len(text) < 150 else text[:150] + "…")
+        kind = "asked" if text.startswith("“") else "step" if state == "working" else state
+        if kind not in ("listening", "thinking", "ready"):
+            self.text.config(state="normal")
+            self.text.insert("end", text + "\n", kind if self.asked or kind == "asked" else (kind, "alone"))  # dictation
+            self.asked = kind in ("asked", "step")
+            self.text.delete("1.0", f"end-{MOST_LINES}l")
+            self.text.config(state="disabled")
+            self.text.see("end")
+
+    def tick(self, seconds, level):
+        """Draw the next moment. `level` is how loud the user speaks, 0 to 1."""
+        if self.state in ("done", "say", "problem") and time.monotonic() - self.since > RESULT_SECONDS:
+            self.add("", "ready")
+        busy = self.state in ("listening", "thinking", "working")
+        self.stopper.config(state="normal" if busy else "disabled")
+        self.cost.config(text=f"About ₹{api.spent:.2f} of Sarvam credit used since you started Bolo")
+        self.waited += seconds
+        if not busy and (self.waited < 0.1 or win.user32.GetForegroundWindow() != self.handle) and self.drawn == self.state:
+            return  # nothing is happening, so save the battery: slower in front, still behind other windows
+        seconds, self.waited, self.drawn = self.waited, 0.0, self.state
+        self.swell += (max(level if self.state == "listening" else 0, 0.0) - self.swell) * 0.35
+        self.turn += seconds * {"thinking": 2.4, "working": 1.2, "listening": 0.5}.get(self.state, 0.22)
+        self.beat += seconds * (5 if busy else 1.4)
+        width, height = self.sky.winfo_width(), self.sky.winfo_height()
+        size = min(width, height) * 0.4
+        shades = self.shades[self.state]
+        for around, high, letter in self.points:
+            angle, ring = around + self.turn, math.sqrt(1 - high * high)
+            wave = math.sin(3 * around + self.beat) * math.cos(4 * high - self.beat)
+            reach = size * (1 + 0.03 * wave + self.swell * (0.06 + 0.2 * wave))
+            near = (ring * math.cos(angle) + 1) / 2
+            self.sky.coords(letter, width / 2 + reach * ring * math.sin(angle), height / 2 - reach * high)
+            self.sky.itemconfig(letter, fill=shades[min(LEVELS - 1, int(near * LEVELS))])

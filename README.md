@@ -2,6 +2,8 @@
 
 **Speak the way you actually talk, in any Windows app.** Hold a key, mix your languages as you like, let go.
 
+![Bolo's window: the keys, a globe of letters that moves with your voice, and a transcript](bolo.png)
+
 *Bolo* is Hindi for "speak". It runs on [Sarvam](https://www.sarvam.ai) models and was made for the Sarvam Year-End
 Hackathon 2026 (Open Initiative).
 
@@ -13,6 +15,9 @@ Hackathon 2026 (Open Initiative).
 
 **Esc** stops it at any time. While it works in a window, so do the mouse, Alt, the Windows key and the talk keys.
 You don't have to wait for it: speak the next sentence while it still writes the last one.
+
+No microphone at hand? Type the request in the line at the bottom of Bolo's window and press Enter. Bolo then works in the
+window behind its own.
 
 ## What F9 can do
 
@@ -38,7 +43,8 @@ You need Windows 10 (2004) or 11, [Python](https://www.python.org/downloads/) 3.
 
 1. Download this project and open its folder.
 2. Copy `.env.example` to `.env` and put your key after `SARVAM_API_KEY=`.
-3. Double-click **Start Bolo.cmd**. The first time, it installs the two packages in `requirements.txt`.
+3. Double-click **Start Bolo.cmd**. The first time, it installs the two packages in `requirements.txt`. Closing Bolo's window
+   quits.
 
 Or from a terminal:
 
@@ -52,13 +58,14 @@ python bolo.py
 
 Two things are optional:
 
-- **Your names.** Copy `names.example.txt` to `names.txt`. A name there is spelled right, and one with a phone number or
-  email address can be messaged by name. Restart Bolo after changing it.
-- **Spoken answers.** Set `BOLO_VOICE=on` in `.env`, and Bolo also says its answers aloud.
+- **Your names.** Press **Names and contacts**, and `names.txt` opens. A name there is spelled right, and one with a phone
+  number or email address can be messaged by name. Save the file, and Bolo knows it.
+- **Spoken answers.** Tick **Say answers aloud**, and Bolo also speaks them. It keeps that choice in `.env`.
 
 ## How it works
 
-1. You hold a key. Bolo records, and shows what it is doing in a small bubble at the bottom of the screen.
+1. You hold a key. Bolo records, and shows what it is doing in its window and, over other apps, in a small bubble at the
+   bottom of the screen.
 2. For Right Ctrl and F8, Sarvam's **Dictate** returns finished text, and Bolo types it.
 3. For F9, **Saaras v4** writes down what you said, in the languages you mixed.
 4. Simple requests end here. `instant.py` knows "open", "scroll", "undo" and the like in ten Indian languages and English,
@@ -76,7 +83,7 @@ Two things are optional:
 | `apps.py` | apps, sites, searches and filled-in links |
 | `screen.py` | the look, act, check loop, and what needs your yes |
 | `ui.py`, `win.py` | reading buttons and fields, the mouse, the keyboard and pictures, through Windows itself |
-| `overlay.py` | the bubble |
+| `window.py`, `overlay.py` | Bolo's window, and the bubble |
 | `api.py` | every Sarvam call, and what it costs |
 | `chat.py` | the smallest possible Sarvam call, to check your key |
 
@@ -96,8 +103,8 @@ Everything below goes to Sarvam, and only while Bolo handles something you asked
 
 Searches and links open in your browser, so those sites see them as usual.
 
-Silence isn't sent, and neither is dictation into a password field. Bolo saves no history. It remembers the last text it
-typed, and its terminal window shows what it heard and did, until you close it.
+Silence isn't sent, and neither is dictation into a password field. Bolo saves no history. The transcript in its
+window is gone when you clear it or quit.
 
 ## What it won't do by itself
 
@@ -125,7 +132,7 @@ From Sarvam's price list on 25 December 2026, before tax:
 | A message, a search or an event | ₹0.05 |
 | Each look at a window | ₹0.05 more |
 
-Bolo prints the cost of every request in its terminal.
+Bolo's window shows what you have used since you started it.
 
 ## Limits
 
@@ -162,5 +169,7 @@ the speech models instead.
   code, instant commands, real controls before pixels, and looking again before believing it worked. Bolo is written
   from scratch in Python around those ideas.
 - [Wispr Flow](https://wisprflow.ai) showed how good dictation can feel.
+- The window took two ideas from others: one word for each state, from OpenAI's Skydive, and a dark cockpit around a moving
+  core, from [Open Ultron](https://github.com/codeWithNitish01/OpenUltron). The globe of letters and all the code are Bolo's own.
 
 MIT licence, see [LICENSE](LICENSE).

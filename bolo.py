@@ -4,7 +4,7 @@ Hold RIGHT CTRL and speak -> your words are typed where the cursor is, cleaned u
 Hold F8 and speak         -> the same, in English, whatever language you speak.
 Hold F9 and speak         -> it does what you asked: write, search, open, message, or work in the current window.
                              It sends Sarvam a picture of that window only when it needs to see it.
-Esc stops it. Ctrl+C in this terminal quits.
+Esc stops it. Closing Bolo's window quits, and so does Ctrl+C in a terminal.
 """
 import ctypes
 import os
@@ -12,6 +12,7 @@ import re
 import sys
 import tempfile
 import time
+import unicodedata
 from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -31,6 +32,8 @@ MIN_SECONDS = 0.4  # ignore accidental taps
 MAX_SECONDS = 29  # Sarvam's simple speech request allows 30s
 SILENCE = 40  # out of 32767; a quiet microphone is louder than this, a muted one is not
 LABELS = {VK_TYPE: "Listening…", VK_ENGLISH: "Listening, for English…", VK_DO: "What should I do?"}
+SCRIPTS = {"TAMIL": "ta-IN", "DEVANAGARI": "hi-IN", "TELUGU": "te-IN", "KANNADA": "kn-IN", "MALAYALAM": "ml-IN",
+           "BENGALI": "bn-IN", "GUJARATI": "gu-IN", "GURMUKHI": "pa-IN", "ORIYA": "od-IN"}
 MEDIA = {"volumeup", "volumedown", "mute", "playpause"}
 SOUND, VOICE = (Path(tempfile.gettempdir()) / name for name in ("bolo-heard.wav", "bolo-voice.wav"))
 
@@ -113,12 +116,13 @@ LANGUAGE = pattern(
     "hindi|tamil|telugu|kannada|malayalam|marathi|bengali|bangla|gujarati|punjabi|odia|urdu|हिंदी|हिन्दी|मराठी|தமிழ்|இந்தி|ஹிந்தி"
     "|తెలుగు|హిందీ|ಕನ್ನಡ|ಹಿಂದಿ|മലയാള|ഹിന്ദി|বাংলা|হিন্দি|ગુજરાતી|હિન્દી|ਪੰਜਾਬੀ|ਹਿੰਦੀ|ଓଡ଼ିଆ|ହିନ୍ଦୀ")
 WEEKDAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
+WORKS_IN = {"look", "type", "edit", "again", "key", "scroll"}  # steps that need another program's window
 MAX_COMMANDS = 6  # a model that repeats itself must not open twenty tabs
 
 winmm = ctypes.WinDLL("winmm")
 winmm.mciSendStringW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_void_p]
 last_text = ""  # kept in memory only, for "type it again"
-recorded = deque()  # (key, window, sound) of requests that are spoken but not handled yet
+recorded = deque()  # (key, window, sound or typed text) of requests that are not handled yet
 
 
 def mci(command):
@@ -127,6 +131,13 @@ def mci(command):
         text = ctypes.create_unicode_buffer(256)
         winmm.mciGetErrorStringW(error, text, 256)
         raise OSError(f"Sound: {text.value}")
+
+
+def loudness():
+    """How loud the microphone is right now, 0 to 1, on a scale where normal speech is about the middle."""
+    answer = ctypes.create_unicode_buffer(32)
+    winmm.mciSendStringW("status bolo level", answer, 32, None)
+    return min(1.0, (abs(int(answer.value or 0)) / 32767) ** 0.5 * 1.5)
 
 
 def record_while_held(vk, label):
@@ -140,6 +151,7 @@ def record_while_held(vk, label):
         start = time.monotonic()
         show(label, "listening")
         while win.is_held(vk) and not win.stop.is_set() and time.monotonic() - start < MAX_SECONDS:
+            overlay.level = loudness()
             time.sleep(0.01)
         seconds = time.monotonic() - start
         mci("stop bolo")
@@ -153,6 +165,7 @@ def record_while_held(vk, label):
         mci(f'save bolo "{SOUND}"')
         return SOUND.read_bytes()
     finally:
+        overlay.level = 0.0
         winmm.mciSendStringW("close bolo", None, 0, None)
         SOUND.unlink(missing_ok=True)
 
@@ -201,6 +214,12 @@ def talk(text, language):
         VOICE.write_bytes(sound)
         mci(f'open "{VOICE}" type waveaudio alias voice')
         mci("play voice")
+
+
+def script(text):
+    """The language of an answer to a typed request, by its letters."""
+    names = (unicodedata.name(letter, "?").split()[0] for letter in text)
+    return next((SCRIPTS[name] for name in names if name in SCRIPTS), "en-IN")
 
 
 def moment(day, clock, now=None):
@@ -389,6 +408,8 @@ def do(request, window):
     for position, (kind, *values) in enumerate(apps.resolve(commands)):
         if win.stop.is_set():
             return "problem", "Stopped."
+        if kind in WORKS_IN and not MEDIA.intersection(map(str, values)) and not opened and win.process_id(window) == os.getpid():
+            return "problem", "Open the window I should work in first."
         if kind == "url":
             url, browser, *note = values
             text, opened = apps.open_url(url, browser) or (note[0] if note else text), True
@@ -420,11 +441,19 @@ def do(request, window):
 
 
 def handle(vk, window, wav):
-    """Carry out one recording."""
+    """Carry out one recording, or one typed request."""
     start, before = time.monotonic(), api.spent
     show("Thinking…", "thinking")
     names, language = [p.name for p in apps.people().values()], None
-    if vk == VK_DO:
+    if vk == VK_DO and win.process_id(window) == os.getpid():  # asked in Bolo's own window: work in the one behind it
+        window = win.behind(window) or window
+        win.user32.SetForegroundWindow(window)
+    if isinstance(wav, str):
+        request = wav
+        show(f"“{request}”", "thinking")
+        state, text = do(request, window)
+        language = script(text)
+    elif vk == VK_DO:
         words = [name.title() for name in [*apps.BROWSERS, *apps.SITES, *apps.APPS]]
         request, language = sarvam(api.hear, wav, names[:15] + words)
         if request:
@@ -459,29 +488,49 @@ def turn():
         recorded.clear()  # stopping stops everything, also what is still waiting
 
 
+def typed(request):
+    """A request from the line in Bolo's own window. The next turn carries it out."""
+    recorded.append((VK_DO, win.user32.GetForegroundWindow(), request))
+
+
+def finish():
+    winmm.mciSendStringW("close voice", None, 0, None)
+    VOICE.unlink(missing_ok=True)
+    os._exit(0)  # the bubble's thread would crash in a normal exit
+
+
 def main():
-    sys.stdout.reconfigure(encoding="utf-8")
+    in_terminal = bool(sys.stdout)
+    if in_terminal:
+        sys.stdout.reconfigure(encoding="utf-8")
+    else:  # started without a terminal
+        sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")
     if not win.only_copy():
         raise SystemExit("Bolo is already running in another window.")
     api.connect()
     print(__doc__)
-    overlay.start()
+    if not overlay.start(typed) and not in_terminal:
+        raise SystemExit("Bolo couldn't open its window. Run python bolo.py in a terminal to see why.")
     for vk in (VK_ENGLISH, VK_DO):  # keeps the key from also reaching the app you are in
         if not win.user32.RegisterHotKey(None, vk, 0x4000, vk):
-            print(f"  Another program also uses F{vk - 0x6F}, so both will react to it.")
+            show(f"Another program also uses F{vk - 0x6F}, so both will react to it.", "problem")
     apps.installed()
     win.watch_for_stop(LABELS)
-    show("Ready. Hold Right Ctrl to write, F8 to write in English, F9 to ask.")
-    while True:
+    show("Ready. Hold Right Ctrl to write, F8 to write in English, F9 to ask.", "ready")
+    while not overlay.closed.is_set():
         turn()
         time.sleep(0.01)
+    finish()
 
 
 if __name__ == "__main__":
+    in_terminal = bool(sys.stdout)
     try:
         main()
     except KeyboardInterrupt:
-        winmm.mciSendStringW("close voice", None, 0, None)
-        VOICE.unlink(missing_ok=True)
         print("Stopped by Ctrl+C.", flush=True)
-        os._exit(0)  # the bubble's thread would crash in a normal exit
+        finish()
+    except (Exception, SystemExit) as problem:
+        if in_terminal:
+            raise
+        win.user32.MessageBoxW(None, str(problem), "Bolo can't start", 0x10)
