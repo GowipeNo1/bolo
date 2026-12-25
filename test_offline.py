@@ -139,7 +139,7 @@ def test_links():
     (folder / "names.txt").write_text(
         "# my list\nMamita Baiju\nAmma = +91 98765 43210, amma@example.com\nRavi = 098765 43211  # work\nBoss = boss7@example.com\n"
         "Bad = 123\nThatha 98765 43212\nChitti: chitti@example.com\nRoom 101\n+91 98765 43213\nMama 98765.43214\nMami 98765–43215\n", encoding="utf-8-sig")
-    original, apps.__file__ = apps.__file__, str(folder / "apps.py")
+    api.home = lambda: folder
     try:
         assert [p.name for p in apps.people().values()] == [
             "Mamita Baiju", "Amma", "Ravi", "Boss", "Bad", "Thatha", "Chitti", "Room 101", "Mama", "Mami"], "names go to Sarvam, numbers never"
@@ -158,7 +158,6 @@ def test_links():
         except OSError:
             pass
     finally:
-        apps.__file__ = original
         (folder / "names.txt").unlink()
         folder.rmdir()
 
@@ -665,7 +664,7 @@ def test_full_screen():
 
 def test_settings():
     with tempfile.TemporaryDirectory() as folder:
-        with_file, api.__file__ = api.__file__, str(Path(folder) / "api.py")
+        api.home = lambda: Path(folder)
         env, before = Path(folder) / ".env", os.environ.get("BOLO_VOICE")
         env.write_text("# a note\nSARVAM_API_KEY=example\nBOLO_VOICE=off\n# BOLO_VOICE=x\n", encoding="utf-8-sig")
         api.save_setting("BOLO_VOICE", "on")
@@ -673,7 +672,57 @@ def test_settings():
         assert os.environ.pop("BOLO_VOICE") == "on" and os.listdir(folder) == [".env"]
         if before is not None:
             os.environ["BOLO_VOICE"] = before
-        api.__file__ = with_file
+
+
+def test_home():
+    assert api.home() == Path(api.__file__).parent, "next to the code"
+    before = os.environ["APPDATA"]
+    with tempfile.TemporaryDirectory() as folder:
+        os.environ["APPDATA"], sys.frozen = folder, True  # as in Bolo.exe
+        try:
+            assert api.home() == Path(folder) / "Bolo" and api.home().is_dir()
+        finally:
+            os.environ["APPDATA"] = before
+            del sys.frozen
+
+
+def test_first_key():
+    before = os.environ.pop("SARVAM_API_KEY", None)
+    api.SarvamAI = lambda api_subscription_key, timeout: api_subscription_key
+    with tempfile.TemporaryDirectory() as folder:
+        api.home = lambda: Path(folder)
+        assert not api.load_key()
+        try:
+            api.connect()
+            raise AssertionError("there is no key")
+        except SystemExit:
+            pass
+        for wrong in ("", "   ", "short", "two words that are long enough", "எழுத்துக்கள்எழுத்துக்கள்", "line\nbreak_long_enough"):
+            assert not api.save_key(wrong) and not os.listdir(folder), "nothing is saved"
+        assert api.save_key('  "example_key_1234567890"\n') and api.load_key() == "example_key_1234567890"
+        assert (Path(folder) / ".env").read_text(encoding="utf-8") == "SARVAM_API_KEY=example_key_1234567890\n"
+        assert api.client == "example_key_1234567890", "ready to work at once"
+        assert api.save_key("another_key_1234567890") and api.load_key() == "another_key_1234567890", "it can be changed"
+        os.environ["SARVAM_API_KEY"] = "an_old_key_set_in_windows"
+        assert api.load_key() == "another_key_1234567890", "the key saved in Bolo stays after a restart"
+        os.environ["SARVAM_API_KEY"] = "an_old_key_set_in_windows"
+        (Path(folder) / ".env").write_text("SARVAM_API_KEY=\n", encoding="utf-8")
+        assert api.load_key() == "an_old_key_set_in_windows", "an empty line in .env changes nothing"
+        (Path(folder) / ".env").write_text("SARVAM_API_KEY=x\n", encoding="utf-16")
+        del os.environ["SARVAM_API_KEY"]
+        assert api.load_key() == "x", "Notepad and PowerShell can save it as UTF-16"
+        assert api.save_key("example_key_1234567890") and api.load_key() == "example_key_1234567890"
+        del os.environ["SARVAM_API_KEY"]
+        api.home = lambda: Path(folder) / "missing"
+        try:
+            api.save_key("example_key_1234567890")
+            raise AssertionError("it can't be saved there")
+        except OSError:
+            assert "SARVAM_API_KEY" not in os.environ, "Bolo must not start behind the error"
+        os.environ["SARVAM_API_KEY"] = "x"
+    del os.environ["SARVAM_API_KEY"]
+    if before is not None:
+        os.environ["SARVAM_API_KEY"] = before
 
 
 def test_errors_in_plain_words():

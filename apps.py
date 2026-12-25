@@ -6,11 +6,12 @@ import re
 import webbrowser
 from collections import namedtuple
 from datetime import datetime, timedelta
-from pathlib import Path
 from urllib.parse import quote, urlencode
 
 import comtypes
 import comtypes.client
+
+import api
 
 APPS = {
     "notepad": "notepad.exe", "calculator": "calc.exe", "file explorer": "explorer.exe", "settings": "ms-settings:",
@@ -99,7 +100,7 @@ def starter(name, browser="default"):
 
 def people():
     """names.txt, the user's own list. 'Amma = 98765 43210, amma@example.com'; a line with only a name teaches spelling."""
-    path, found = Path(__file__).with_name("names.txt"), {}
+    path, found = api.home() / "names.txt", {}
     for line in path.read_text(encoding="utf-8-sig").splitlines() if path.exists() else []:
         name, given, details = line.partition("#")[0].partition("=")
         details = details if given else name  # "Amma 98765 43210" works too

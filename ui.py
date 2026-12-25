@@ -8,6 +8,7 @@ import comtypes
 import comtypes.client
 
 comtypes.client.gen_dir = None  # keep generated wrappers in memory, not on disk
+comtypes.gen.__path__ = list(comtypes.gen.__path__) or comtypes.__path__  # Bolo.exe has no folder for them; it must have a name
 comtypes.client.GetModule("UIAutomationCore.dll")
 from comtypes.gen import UIAutomationClient as uia  # noqa: E402
 

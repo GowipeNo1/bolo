@@ -23,7 +23,7 @@ NOT_YET = "ok, but its window is not in front yet"
 # or (Claude) they show approval buttons that only the user should press.
 OFF_LIMITS = {
     "windowsterminal", "openconsole", "conhost", "cmd", "powershell", "powershell_ise", "pwsh", "mintty", "wezterm-gui",
-    "alacritty", "putty", "python", "pythonw", "mmc", "regedit", "searchhost", "startmenuexperiencehost", "claude",
+    "alacritty", "putty", "python", "pythonw", "bolo", "mmc", "regedit", "searchhost", "startmenuexperiencehost", "claude",
     "1password", "bitwarden", "keepass", "keepassxc", "dashlane", "lastpass", "proton pass", "protonpass", "nordpass",
     "enpass", "keeperpasswordmanager", "roboform", "credentialuibroker",
 }

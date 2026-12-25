@@ -286,6 +286,35 @@ def check_island():
     assert win.user32.GetForegroundWindow() == in_front and shape.right - shape.left < before, "it shrinks to fit"
 
 
+def check_first_start():
+    print("0a. Without a key, the window asks for one")
+    import tkinter
+
+    import window
+    root, keys, real = tkinter.Tk(), [], (api.load_key, api.save_key)
+    root.withdraw()
+    api.load_key, api.save_key = lambda: "", lambda key: len(key) > 9 and not keys.append(key)
+    own = window.Window(root, root.winfo_fpixels("1i") / 96, lambda _: None, lambda: None, root.destroy)
+    root.update()
+    assert own.key and own.key.cget("show"), "the key isn't readable on screen"
+    own.key.insert(0, "wrong")
+    own.save_key()
+    assert own.key and not keys and "key" in own.key_help.cget("text"), "it says what is wrong and keeps asking"
+    own.key.delete(0, "end")
+    own.key.insert(0, "example-key")
+    own.save_key()
+    root.update()
+    assert keys == ["example-key"] and own.key is None and own.line.winfo_viewable()
+    api.load_key = lambda: "there is one"
+    own.ask_key()
+    root.update()
+    assert own.key.get() == "", "the old key is never shown"
+    own.close_key()
+    assert own.key is None, "changing it can be cancelled"
+    api.load_key, api.save_key = real
+    root.destroy()
+
+
 def check_window():
     print("0. Bolo's own window")
     import tkinter
@@ -294,7 +323,9 @@ def check_window():
     asked, stopped, saved = [], [], []
     root = tkinter.Tk()
     root.withdraw()
+    with_key, api.load_key = api.load_key, lambda: "there is one"
     own = window.Window(root, root.winfo_fpixels("1i") / 96, asked.append, lambda: stopped.append(1), root.destroy)
+    api.load_key = with_key
     own.line.insert(0, "  open brave ")
     own.send(), own.send()
     assert asked == ["open brave"] and not own.line.get(), "Enter sends it once, and an empty line sends nothing"
@@ -594,7 +625,7 @@ if __name__ == "__main__":
         CONFIRM, SEND, win.send = win.confirm, win.send, only_practice
         win.KEYS |= {"escape": win.VK_ESCAPE, "y": 0x59, "talk": 0x87}  # F24 plays the talk key, so a running Bolo doesn't hear it
         win.watch_for_stop((*bolo.LABELS, win.KEYS["talk"]))
-        checks = [check_window, check_island, check_minimized, check_native, check_cover, check_browser, check_address, check_files]
+        checks = [check_first_start, check_window, check_island, check_minimized, check_native, check_cover, check_browser, check_address, check_files]
         chosen = [check for check in checks if check.__name__ in sys.argv]
         for check in [check_live] if "--live" in sys.argv else chosen or checks:
             for _ in range(3):

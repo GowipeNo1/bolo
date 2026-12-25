@@ -3,6 +3,8 @@ import array
 import base64
 import io
 import os
+import re
+import sys
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -24,15 +26,38 @@ spent = 0.0  # rupees since Bolo started
 later = ThreadPoolExecutor(4).submit  # runs a call in the background, so Esc works while Sarvam thinks
 
 
+def home():
+    """Where .env and names.txt are: next to the code, or in %APPDATA%\\Bolo for Bolo.exe."""
+    if not getattr(sys, "frozen", False):
+        return Path(__file__).parent
+    folder = Path(os.environ["APPDATA"]) / "Bolo"
+    folder.mkdir(exist_ok=True)
+    return folder
+
+
+def load_key():
+    """The key from .env or the environment, or None. What is in .env wins, so a key saved in the window stays."""
+    env = home() / ".env"
+    for line in env.read_text(encoding="utf-8-sig", errors="ignore").replace("\0", "").splitlines() if env.exists() else []:
+        name, _, value = line.partition("=")
+        if (value := value.strip().strip("\"'")) and re.fullmatch(r"\w+", name.strip()):
+            os.environ[name.strip()] = value
+    return os.environ.get("SARVAM_API_KEY")
+
+
+def save_key(key):
+    """Keep a key the user typed, and use it from now on. False if it can't be one."""
+    key = key.strip().strip("\"'")
+    if not re.fullmatch(r"[\w-]{16,200}", key, re.ASCII):
+        return False
+    save_setting("SARVAM_API_KEY", key)
+    connect()
+    return True
+
+
 def connect():
-    """Read the key from the environment or .env. Real environment variables win over the file."""
     global client
-    env = Path(__file__).with_name(".env")
-    for line in env.read_text(encoding="utf-8-sig").splitlines() if env.exists() else []:
-        name, sep, value = line.partition("=")
-        if sep and not name.lstrip().startswith("#"):
-            os.environ.setdefault(name.strip(), value.strip().strip("\"'"))
-    key = os.environ.get("SARVAM_API_KEY")
+    key = load_key()
     if not key:
         raise SystemExit("There is no Sarvam key yet. Copy .env.example to .env and put your key after SARVAM_API_KEY=")
     client = SarvamAI(api_subscription_key=key, timeout=30)
@@ -40,13 +65,13 @@ def connect():
 
 def save_setting(name, value):
     """Use a setting now, and keep it in .env for the next start. Every other line stays as it is."""
-    os.environ[name] = value
-    env = Path(__file__).with_name(".env")
-    lines = env.read_text(encoding="utf-8-sig").splitlines() if env.exists() else []
+    env = home() / ".env"
+    lines = env.read_text(encoding="utf-8-sig", errors="ignore").replace("\0", "").splitlines() if env.exists() else []
     kept = [line for line in lines if line.partition("=")[0].strip() != name]
     fresh = env.with_name(".env.new")  # swapped in when complete, so a crash can't lose the key
     fresh.write_text("\n".join([*kept, f"{name}={value}"]) + "\n", encoding="utf-8")
     os.replace(fresh, env)
+    os.environ[name] = value  # last, so nothing goes on when it couldn't be saved
 
 
 def charge(rupees):
@@ -106,7 +131,7 @@ def explain(error):
     """A failed request, in words the user can act on."""
     status = getattr(error, "status_code", None)
     if status in (401, 403):
-        return "Sarvam didn't accept the key in your .env file."
+        return "Sarvam didn't accept your key. You can change it with the Sarvam key button in Bolo's window."
     if status == 402:
         return "Your Sarvam credit is used up."
     if status == 429:

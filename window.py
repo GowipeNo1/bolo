@@ -9,6 +9,7 @@ import os
 import shutil
 import time
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 
 import api
@@ -27,6 +28,8 @@ TRY = ("YouTube-ல A R Rahman songs search பண்ணு", "Boss को mail 
        "Make this polite")
 RESULT_SECONDS = 8  # how long a result stays before the globe is ready again
 MOST_LINES = 400  # of transcript
+KEY_PAGE = "https://dashboard.sarvam.ai"
+KEY_HELP = "Bolo stores it only on this computer, and sends it only to Sarvam."
 
 
 def blend(front, back, share):
@@ -46,6 +49,7 @@ class Window:
     def __init__(self, root, scale, ask, stop, close):
         self.scale, self.ask, self.asked = scale, ask, False
         self.waited, self.drawn = 0.0, ""  # seconds since the last picture, and the state it showed
+        self.key = None  # the field for the Sarvam key, while it is on screen
         self.state, self.since, self.turn, self.beat, self.swell = "ready", 0.0, 0.0, 0.0, 0.0
         self.shades = {state: [blend(colour, BACK, 0.12 + 0.88 * (level / (LEVELS - 1)) ** 1.6) for level in range(LEVELS)]
                        for state, colour in DOTS.items()}
@@ -71,6 +75,8 @@ class Window:
         top.lift()
         top.focus_force()
         self.line.focus_set()
+        if not api.load_key():
+            self.ask_key()
 
     def is_minimized(self):
         return self.top.state() == "iconic"
@@ -79,7 +85,7 @@ class Window:
         self.top.deiconify()
         self.top.lift()
         self.top.focus_force()
-        self.line.focus_set()
+        (self.key or self.line).focus_set()
 
     def px(self, pixels):
         return int(pixels * self.scale)
@@ -123,7 +129,8 @@ class Window:
         tk.Checkbutton(bottom, text="Say answers aloud", variable=self.aloud, command=self.switch_voice, bg=BACK, fg=INK,
                        selectcolor=LINE, activebackground=BACK, activeforeground=INK, font=("Nirmala UI", 10), bd=0,
                        highlightthickness=1, highlightbackground=BACK, highlightcolor=READY).pack(anchor="w", pady=(0, self.px(8)))
-        self.button(bottom, "Names and contacts", self.edit_names).pack(anchor="w")
+        self.button(bottom, "Names and contacts", self.edit_names).pack(side="left")
+        self.button(bottom, "Sarvam key", self.ask_key).pack(side="left", padx=(self.px(8), 0))
 
     def build_globe(self, stop):
         middle = tk.Frame(self.top, bg=BACK)
@@ -169,6 +176,49 @@ class Window:
         self.line.bind("<FocusOut>", lambda _: bar.config(highlightbackground=LINE))
         self.button(bar, "Do it", self.send).pack(side="right", padx=self.px(8))
 
+    def ask_key(self):
+        """Cover the window until there is a key. A key that is there can stay."""
+        if self.key:
+            return
+        self.cover = tk.Frame(self.top, bg=BACK)
+        self.cover.place(relwidth=1, relheight=1)
+        page = tk.Frame(self.cover, bg=BACK)
+        page.place(relx=0.5, rely=0.45, anchor="center")
+        first = not api.load_key()
+        self.label(page, "Welcome to Bolo" if first else "Change your Sarvam key", 26, weight="bold").pack(anchor="w")
+        self.label(page, "Bolo listens, writes and works with Sarvam's models, on your own Sarvam account.\n"
+                         "Get a key there, then paste it here.", 12, FAINT).pack(anchor="w", pady=(self.px(6), self.px(18)))
+        self.button(page, "Open Sarvam's website", lambda: webbrowser.open(KEY_PAGE)).pack(anchor="w")
+        self.label(page, "Your Sarvam key", 11, weight="bold").pack(anchor="w", pady=(self.px(22), self.px(4)))
+        self.key = tk.Entry(page, show="•", width=52, bg=LINE, fg=INK, insertbackground=READY, font=("Nirmala UI", 13), bd=0,
+                            highlightthickness=1, highlightbackground=LINE, highlightcolor=READY, selectbackground=READY,
+                            selectforeground=BACK)
+        self.key.pack(anchor="w", ipady=self.px(6))
+        self.key.bind("<Return>", lambda _: self.save_key())
+        self.key_help = self.label(page, KEY_HELP, 10, FAINT)
+        self.key_help.pack(anchor="w", pady=(self.px(6), self.px(14)))
+        row = tk.Frame(page, bg=BACK)
+        row.pack(anchor="w")
+        self.button(row, "Start Bolo" if first else "Save", self.save_key).pack(side="left")
+        if not first:
+            self.button(row, "Cancel", self.close_key).pack(side="left", padx=(self.px(8), 0))
+        self.key.focus_set()
+
+    def save_key(self):
+        try:
+            problem = "" if api.save_key(self.key.get()) else "That doesn't look like a Sarvam key. Copy the whole key and paste it again."
+        except OSError as error:
+            problem = f"I couldn't save the key: {error.strerror}"
+        if problem:
+            self.key_help.config(text=problem, fg=DOTS["problem"])
+        else:
+            self.close_key()
+
+    def close_key(self):
+        self.key = None
+        self.cover.destroy()
+        self.line.focus_set()
+
     def send(self):
         if request := self.line.get().strip():
             self.line.delete(0, "end")
@@ -181,10 +231,10 @@ class Window:
             self.add(f"I couldn't save that: {error.strerror}", "problem")
 
     def edit_names(self):
-        names = Path(__file__).with_name("names.txt")
+        names = api.home() / "names.txt"
         try:
             if not names.exists():
-                shutil.copy(names.with_name("names.example.txt"), names)
+                shutil.copy(Path(__file__).with_name("names.example.txt"), names)
             os.startfile(names)
         except OSError as error:
             self.add(f"I couldn't open names.txt: {error.strerror}", "problem")
@@ -197,7 +247,7 @@ class Window:
     def add(self, text, state):
         """A message from Bolo: on the globe, and in the transcript when it is worth keeping."""
         if state == "listening" and win.process_id(win.user32.GetForegroundWindow()) == os.getpid():
-            self.line.focus_set()  # what is said lands here, not on a button
+            (self.key or self.line).focus_set()  # what is said lands here, not on a button
         self.state, self.since = state, time.monotonic()
         self.word.config(text=NAMES[state], fg=INK if state == "ready" else blend(DOTS[state], INK, 0.75))
         self.detail.config(text=HOLD if state == "ready" else "" if text.rstrip("…") == NAMES[state] else text if len(text) < 150 else text[:150] + "…")

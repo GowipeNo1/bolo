@@ -507,10 +507,14 @@ def main():
         sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")
     if not win.only_copy():
         raise SystemExit("Bolo is already running in another window.")
-    api.connect()
     print(__doc__)
-    if not overlay.start(typed) and not in_terminal:
+    if overlay.start(typed):
+        while not os.environ.get("SARVAM_API_KEY"):  # the window asks for it
+            if overlay.closed.wait(0.2):
+                finish()
+    elif not in_terminal:
         raise SystemExit("Bolo couldn't open its window. Run python bolo.py in a terminal to see why.")
+    api.connect()
     for vk in (VK_ENGLISH, VK_DO):  # keeps the key from also reaching the app you are in
         if not win.user32.RegisterHotKey(None, vk, 0x4000, vk):
             show(f"Another program also uses F{vk - 0x6F}, so both will react to it.", "problem")

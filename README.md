@@ -47,9 +47,8 @@ You need Windows 10 (2004) or 11, [Python](https://www.python.org/downloads/) 3.
 [Sarvam API key](https://dashboard.sarvam.ai). I tested it on Windows 11 with Python 3.14.
 
 1. Download this project and open its folder.
-2. Copy `.env.example` to `.env` and put your key after `SARVAM_API_KEY=`.
-3. Double-click **Start Bolo.cmd**. The first time, it installs the two packages in `requirements.txt`. Closing Bolo's window
-   quits.
+2. Double-click **Start Bolo.cmd**. The first time, it installs the two packages in `requirements.txt`.
+3. Paste your Sarvam key. Bolo keeps it in a file named `.env`, only on your computer. Closing Bolo's window quits.
 
 Or from a terminal:
 
@@ -87,6 +86,7 @@ Two things are optional:
 | `apps.py` | apps, sites, searches and filled-in links |
 | `screen.py` | the look, act, check loop, and what needs your yes |
 | `ui.py`, `win.py` | reading buttons and fields, the mouse, the keyboard and pictures, through Windows itself |
+| `build.cmd` | makes `Bolo.exe`, which runs without Python and keeps the key and names in `%APPDATA%\Bolo` |
 | `window.py`, `island.py`, `overlay.py` | Bolo's window, its island, and what feeds them |
 | `api.py` | every Sarvam call, and what it costs |
 | `chat.py` | the smallest possible Sarvam call, to check your key |
