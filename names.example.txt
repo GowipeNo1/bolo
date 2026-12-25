@@ -1,0 +1,6 @@
+# Copy this file to names.txt. It stays on your computer and out of git.
+# A line with only a name or word teaches Bolo how to spell it:
+# Mamita Baiju
+# Add a phone number, an email address or both to message that person by name:
+# Amma = 98765 43210
+# Boss = boss@example.com, 98765 43211

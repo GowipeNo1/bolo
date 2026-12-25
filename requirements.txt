@@ -1,0 +1,2 @@
+comtypes==1.5.1
+sarvamai==0.1.52

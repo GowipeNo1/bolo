@@ -1,0 +1,214 @@
+"""What Bolo can open: apps, sites, searches and ready-filled links. Nothing in here sends anything."""
+import difflib
+import functools
+import os
+import re
+import webbrowser
+from collections import namedtuple
+from datetime import datetime, timedelta
+from pathlib import Path
+from urllib.parse import quote, urlencode
+
+import comtypes
+import comtypes.client
+
+APPS = {
+    "notepad": "notepad.exe", "calculator": "calc.exe", "file explorer": "explorer.exe", "settings": "ms-settings:",
+    "paint": "mspaint.exe",
+}
+BROWSERS = {"brave": "brave.exe", "chrome": "chrome.exe", "edge": "msedge.exe", "firefox": "firefox.exe"}
+SITES = {
+    "whatsapp": "https://web.whatsapp.com", "gmail": "https://mail.google.com", "youtube": "https://www.youtube.com",
+    "calendar": "https://calendar.google.com", "maps": "https://www.google.com/maps", "google": "https://www.google.com",
+    "drive": "https://drive.google.com", "docs": "https://docs.google.com/document/", "meet": "https://meet.google.com",
+    "amazon": "https://www.amazon.in", "flipkart": "https://www.flipkart.com", "swiggy": "https://www.swiggy.com",
+    "zomato": "https://www.zomato.com", "irctc": "https://www.irctc.co.in/nget/train-search",
+    "digilocker": "https://www.digilocker.gov.in", "hotstar": "https://www.hotstar.com/in",
+    "spotify": "https://open.spotify.com", "github": "https://github.com", "linkedin": "https://www.linkedin.com",
+    "instagram": "https://www.instagram.com", "wikipedia": "https://en.wikipedia.org",
+}
+SEARCH = {
+    "web": "https://www.google.com/search?q=", "google": "https://www.google.com/search?q=",
+    "youtube": "https://www.youtube.com/results?search_query=", "maps": "https://www.google.com/maps/search/?api=1&query=",
+    "amazon": "https://www.amazon.in/s?k=", "flipkart": "https://www.flipkart.com/search?q=",
+    "spotify": "https://open.spotify.com/search/", "github": "https://github.com/search?q=",
+    "wikipedia": "https://en.wikipedia.org/w/index.php?search=",
+}
+ALIASES = {
+    "google chrome": "chrome", "microsoft edge": "edge", "brave browser": "brave", "mozilla firefox": "firefox",
+    "google maps": "maps", "google calendar": "calendar", "google drive": "drive", "google docs": "docs",
+    "google meet": "meet", "jiohotstar": "hotstar", "insta": "instagram", "vs code": "visual studio code",
+    "vscode": "visual studio code", "explorer": "file explorer", "files": "file explorer",
+}
+WEB_ONLY = {"maps", "calendar"}  # Windows has other apps with these names
+# Left out of the Start menu list, because they run commands, or remove or reset things.
+BLOCKED = re.compile(
+    r"uninstall|\binstall|setup|prompt|powershell|terminal|\bbash\b|registry|command|console|shell|\breset\b|\bremove\b"
+    r"|recovery|\bcmd\b|\bwsl\b|^run$|\bidle\b|^python\b|^node[ .]?js$|\blinux\b|ubuntu|debian|^services$|component services"
+    r"|task scheduler|computer management|\bpolicy\b|system configuration|memory diagnostic|disk clean|remote desktop"
+    r"|firewall", re.I)
+LONGEST_LINK = 2000  # Windows cuts longer ones
+
+Person = namedtuple("Person", "name phone email")
+
+
+def clean(name):
+    """The name as the tables spell it: 'the Brave app' -> 'brave'."""
+    name = " ".join(re.sub(r"[\"'.,!?]", " ", name.lower()).split())
+    name = re.sub(r"^(the|my) | (app|application|website)$", "", name)
+    return ALIASES.get(name, name)
+
+
+@functools.cache
+def installed():
+    """{name: how to start it} for everything in the Start menu. Takes about a second, once."""
+    try:
+        folder = comtypes.client.CreateObject("Shell.Application", dynamic=True).NameSpace("shell:AppsFolder")
+        items = folder.Items()
+        entries = [items.Item(i) for i in range(items.Count)]
+        return {entry.Name.lower(): entry.Path for entry in entries if not BLOCKED.search(entry.Name)}
+    except (comtypes.COMError, OSError):
+        return {}
+
+
+def find(name):
+    """The Start menu entry the user most likely means, or None."""
+    names, words = installed(), set(name.split())
+    if name in names:
+        return names[name]
+    fuller = [other for other in names if words and words <= set(other.split())]  # photoshop -> adobe photoshop 2026
+    close = difflib.get_close_matches(name, names, 1, 0.85)
+    return names.get(min(fuller, key=len) if fuller else close[0] if close else None)
+
+
+def is_known(name, only_common=False):
+    """True for a name that needs no guessing."""
+    name = clean(name)
+    return name in BROWSERS or name in APPS or name in SITES or (not only_common and name in installed())
+
+
+def starter(name, browser="default"):
+    """The action that opens something, or None. An installed app wins over its website, unless a browser was named."""
+    if name in BROWSERS or name in APPS:
+        return "run", BROWSERS.get(name) or APPS[name]
+    if name in SITES and (browser != "default" or name in WEB_ONLY or name not in installed()):
+        return "url", SITES[name], browser
+    entry = find(name)
+    return ("run", f"shell:AppsFolder\\{entry}") if entry else None
+
+
+@functools.cache
+def people():
+    """names.txt, the user's own list. 'Amma = 98765 43210, amma@example.com'; a line with only a name teaches spelling."""
+    path, found = Path(__file__).with_name("names.txt"), {}
+    for line in path.read_text(encoding="utf-8-sig").splitlines() if path.exists() else []:
+        name, given, details = line.partition("#")[0].partition("=")
+        details = details if given else name  # "Amma 98765 43210" works too
+        # Names go to Sarvam to be spelled right. A number or an address must never go with them.
+        name = " ".join(re.sub(r"\S+@\S+|[+(]*\d[\d\s()./–—-]{5,}|[:,]", " ", name).split())[:64]
+        email = re.search(r"[^\s,=]+@[^\s,=]+", details)
+        phone = re.sub(r"\D", "", details.replace(email[0], "") if email else details).lstrip("0")
+        if name:
+            phone = "91" + phone if len(phone) == 10 else phone  # an Indian number without its country code
+            found[name.lower()] = Person(name, phone if 8 <= len(phone) <= 15 else "", email[0] if email else "")
+    return found
+
+
+def person(name):
+    return people().get(" ".join(name.lower().split()), Person(name, "", ""))
+
+
+def whatsapp_link(name, text):
+    """Opens the chat with the message filled in. Without a number, WhatsApp lets the user pick the chat."""
+    return f"https://wa.me/{person(name).phone}?text={quote(text)}"
+
+
+def email_link(name, subject, text):
+    return "https://mail.google.com/mail/?" + urlencode(
+        {"view": "cm", "fs": 1, "to": person(name).email, "su": subject, "body": text}, quote_via=quote)
+
+
+def event_link(title, start, minutes):
+    begin = datetime.strptime(start, "%Y-%m-%d %H:%M")
+    end = begin + timedelta(minutes=int(minutes))
+    return "https://calendar.google.com/calendar/render?" + urlencode(
+        {"action": "TEMPLATE", "text": title, "dates": f"{begin:%Y%m%dT%H%M%S}/{end:%Y%m%dT%H%M%S}"}, quote_via=quote)
+
+
+def directions_link(place):
+    return "https://www.google.com/maps/dir/?api=1&destination=" + quote(place)
+
+
+LINKS = {  # verb: the site it belongs to, how to build its link, what the user does next
+    "whatsapp": ("whatsapp", whatsapp_link, "Check the message, then press send yourself."),
+    "email": ("gmail", email_link, "Check the email, then press send yourself."),
+    "event": ("calendar", event_link, "Check the event, then press save yourself."),
+    "directions": ("maps", directions_link, "Here is the way."),
+}
+
+
+def look_up(name, browser):
+    return ("url", SEARCH["web"] + quote(name, safe=""), browser,
+            f"I couldn't find {name} on this computer, so I looked it up on the web.")
+
+
+def resolve(commands):
+    """Turn commands into actions, so 'open brave' + 'search x' becomes one Brave search. Repeats are dropped."""
+    actions, browser, page, waiting = [], "default", None, False
+
+    def flush():
+        if waiting:
+            actions.append((starter(page, browser) or look_up(page, browser)) if page else ("run", BROWSERS[browser]))
+
+    for verb, *values in commands:
+        name = clean(values[0]) if verb == "open" else None
+        if verb in LINKS:
+            site, link, note = LINKS[verb]
+            if page not in (None, site):
+                flush()
+            actions.append(("url", link(*values), browser, note))
+            page, waiting = None, False
+        elif verb == "search" and (page is None or page in SEARCH):
+            actions.append(("url", SEARCH[page or "web"] + quote(values[0], safe=""), browser))
+            page, waiting = None, False
+        elif name in BROWSERS:
+            flush()
+            browser, page, waiting = name, None, True
+        elif verb == "search" and page not in SITES:  # an unknown site: search the web for both
+            actions.append(("url", SEARCH["web"] + quote(f"{page} {values[0]}", safe=""), browser))
+            page, waiting = None, False
+        elif name in SITES or name and not BLOCKED.search(name) and not starter(name):
+            if page:
+                flush()
+            page, waiting = name, True
+        else:
+            flush()
+            page, waiting = None, False
+            if verb == "open":
+                actions.append(starter(name) or ("say", f"I don't open {values[0]}, because it can change your computer."))
+            else:  # a site without a search link needs someone to look at the page
+                actions.append(("look",) if verb == "search" else (verb, *values))
+    flush()
+    return list(dict.fromkeys(actions))
+
+
+def start(target):
+    try:
+        os.startfile(target)
+    except OSError as error:
+        raise OSError("I couldn't open that. Is it installed?") from error
+
+
+def open_url(url, browser="default"):
+    """Open a link. Returns None, or something the user should know."""
+    if len(url) > LONGEST_LINK:
+        raise OSError("That message is too long for a link. Open the app and dictate it with Right Ctrl instead.")
+    if browser in BROWSERS:
+        try:
+            os.startfile(BROWSERS[browser], arguments=url)
+            return None
+        except OSError:
+            webbrowser.open(url)
+            return f"{browser.title()} isn't installed, so I used your default browser."
+    webbrowser.open(url)
+    return None

@@ -1,0 +1,166 @@
+# Bolo
+
+**Speak the way you actually talk, in any Windows app.** Hold a key, mix your languages as you like, let go.
+
+*Bolo* is Hindi for "speak". It runs on [Sarvam](https://www.sarvam.ai) models and was made for the Sarvam Year-End
+Hackathon 2026 (Open Initiative).
+
+| Hold | and Bolo | You say | You get |
+|---|---|---|---|
+| **Right Ctrl** | writes it down, without the "um" | Boss-க்கு சொல்லு, நாளைக்கு எனக்கு fever, office வர முடியாது | the same words, punctuated, at your cursor |
+| **F8** | writes it in English | the same | Tell the boss, tomorrow I have a fever, I cannot come to the office. |
+| **F9** | does what you ask | the same | *types:* I have a fever tomorrow, so I won't be able to come to the office. |
+
+**Esc** stops it at any time. While it works in a window, so do the mouse, Alt, the Windows key and the talk keys.
+You don't have to wait for it: speak the next sentence while it still writes the last one.
+
+## What F9 can do
+
+| You say | What happens |
+|---|---|
+| Brave खोलो और YouTube पर A R Rahman songs search करो | that YouTube search opens in Brave |
+| WhatsApp-ல Amma-க்கு message பண்ணு, நான் ஒரு மணி நேரம் late-ஆ வருவேன் | the chat opens with "I will be an hour late." filled in. You press send |
+| Send an email to Boss that I'm taking leave on Monday | the same, in Gmail |
+| 28th December evening 6 மணிக்கு dentist appointment calendar-ல போடு | the event is filled in. You press save |
+| T Nagar-க்கு எப்படி போறது, வழி காட்டு | directions open in Google Maps |
+| இதை English-ல மாத்து, or "make this polite" | the text you selected is rewritten in place |
+| What is this page about? | it looks at the window and answers, in the language you spoke |
+| Name-ல Kavin போடு, city Madurai, அப்புறம் draft save பண்ணு | it fills in the form in front of you, clicking and typing |
+| scroll down · பின்னாடி போ · नीचे जाओ · undo · volume up · type it again | done at once, without asking a model |
+
+What F9 writes for you is in English, unless you name another language. An app it can't find on your computer is looked up
+on the web.
+
+## Set it up
+
+You need Windows 10 (2004) or 11, [Python](https://www.python.org/downloads/) 3.10 or newer, and a
+[Sarvam API key](https://dashboard.sarvam.ai). I tested it on Windows 11 with Python 3.14.
+
+1. Download this project and open its folder.
+2. Copy `.env.example` to `.env` and put your key after `SARVAM_API_KEY=`.
+3. Double-click **Start Bolo.cmd**. The first time, it installs the two packages in `requirements.txt`.
+
+Or from a terminal:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+```powershell
+python bolo.py
+```
+
+Two things are optional:
+
+- **Your names.** Copy `names.example.txt` to `names.txt`. A name there is spelled right, and one with a phone number or
+  email address can be messaged by name. Restart Bolo after changing it.
+- **Spoken answers.** Set `BOLO_VOICE=on` in `.env`, and Bolo also says its answers aloud.
+
+## How it works
+
+1. You hold a key. Bolo records, and shows what it is doing in a small bubble at the bottom of the screen.
+2. For Right Ctrl and F8, Sarvam's **Dictate** returns finished text, and Bolo types it.
+3. For F9, **Saaras v4** writes down what you said, in the languages you mixed.
+4. Simple requests end here. `instant.py` knows "open", "scroll", "undo" and the like in ten Indian languages and English,
+   so they need no model.
+5. Otherwise **Sarvam 105B** turns the request into a few short lines, such as `open brave` and `search "cats"`. Code
+   checks each line and builds the links.
+6. Only when something has to be seen or clicked does Bolo take a picture of the window in front. It sends that to
+   **GLM 5.3 Flash** on Sarvam with the list of buttons and fields Windows reports, gets the next few steps back, does
+   them, and checks the result.
+
+| File | What is in it |
+|---|---|
+| `bolo.py` | the keys, recording, planning, and what happens with each request |
+| `instant.py` | requests that need no model |
+| `apps.py` | apps, sites, searches and filled-in links |
+| `screen.py` | the look, act, check loop, and what needs your yes |
+| `ui.py`, `win.py` | reading buttons and fields, the mouse, the keyboard and pictures, through Windows itself |
+| `overlay.py` | the bubble |
+| `api.py` | every Sarvam call, and what it costs |
+| `chat.py` | the smallest possible Sarvam call, to check your key |
+
+## What leaves your computer
+
+Everything below goes to Sarvam, and only while Bolo handles something you asked for.
+
+- **Your voice**, while you hold the key. The recording is deleted from your computer straight away.
+- **Your request**, and the selected text when you ask to change it.
+- **Pictures of the window in front**, when an F9 request needs Bolo to see it. One request can take several. With each go
+  the window's title, the names of its buttons and fields, what is written in those fields, and the steps done so far.
+  Other programs' windows lying on top are blacked out. Other windows of the same program are not.
+- **The names in `names.txt`**, so they are spelled right. The phone numbers and email addresses in it stay on your computer,
+  except in the WhatsApp or Gmail link that opens in your browser. One that you say aloud, or that is visible in a picture,
+  does go to Sarvam.
+- **Bolo's answers**, if you turned on spoken answers.
+
+Searches and links open in your browser, so those sites see them as usual.
+
+Silence isn't sent, and neither is dictation into a password field. Bolo saves no history. It remembers the last text it
+typed, and its terminal window shows what it heard and did, until you close it.
+
+## What it won't do by itself
+
+- WhatsApp messages, emails and calendar events are filled in. **You** press send or save.
+- Before a click that could send, delete, pay, sign in, accept or install something, it asks you, and shows the name that
+  Windows reports for that button. It also asks before it clicks a button without a name, opens a file in File Explorer, or
+  goes to a web address.
+- Before it presses Enter, it shows you the text and asks. It doesn't ask in search boxes, or on the page in Notepad, WordPad
+  and Word, where Enter only starts a new line.
+- It never types in password fields. F9 doesn't look at or work in the terminals, system tools and password
+  managers it knows by name.
+
+**Stay at the screen while it works.** The check goes by names and words, so it can miss an unusual one. In an app that
+doesn't tell Windows about its buttons, it can only go by what the model sees. And a web page can contain text that tries to
+mislead the model.
+
+## What it costs
+
+From Sarvam's price list on 25 December 2026, before tax:
+
+| | About |
+|---|---|
+| Dictating for 10 seconds | ₹0.08 |
+| "Open Brave", "scroll down" | ₹0.02 |
+| A message, a search or an event | ₹0.05 |
+| Each look at a window | ₹0.05 more |
+
+Bolo prints the cost of every request in its terminal.
+
+## Limits
+
+- One recording can be up to 29 seconds.
+- Apps that don't tell Windows about their buttons still work, but Bolo then aims by the picture alone.
+- Windows doesn't let Bolo type into programs that run as administrator.
+- Some apps don't let it read what you selected, so "make this polite" can't work there.
+
+## Tests
+
+```powershell
+python test_offline.py
+```
+
+This checks the logic with a pretend Sarvam: free, and done in seconds.
+
+```powershell
+python test_screen.py
+```
+
+This works real practice windows with the real mouse and keyboard, also free. Leave the mouse alone for two minutes.
+With `--live`, Sarvam decides the steps.
+
+```powershell
+python test_bolo.py
+```
+
+This sends typed requests in several languages to Sarvam and checks the plans, for about ₹0.05. With `--speech`, it checks
+the speech models instead.
+
+## Credits
+
+- [Freefall](https://github.com/walidboulanouar/freefall) (MIT) showed how to do this well: plans as short lines checked by
+  code, instant commands, real controls before pixels, and looking again before believing it worked. Bolo is written
+  from scratch in Python around those ideas.
+- [Wispr Flow](https://wisprflow.ai) showed how good dictation can feel.
+
+MIT licence, see [LICENSE](LICENSE).

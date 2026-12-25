@@ -1,0 +1,109 @@
+"""Every call to Sarvam goes through here, so one place knows the key, the models and the cost."""
+import array
+import base64
+import io
+import os
+import wave
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import httpx
+from sarvamai import SarvamAI
+
+from instant import same_letters
+
+PLANNER = "sarvam-105b"
+EYES = "glm5.3-flash"  # aims steadily in pixels; qwen38-27b switches between scales at random
+# Rupees before GST, from Sarvam's price list on 25 December 2026.
+HEAR_MINUTE, DICTATE_MINUTE, SPEAK_LETTER = 0.49, 0.50, 0.002
+PER_MILLION = {PLANNER: (10, 0.25, 25), EYES: (13.5, 2.5, 45)}  # tokens in, tokens in from the cache, tokens out
+VOICES = {"bn-IN", "en-IN", "gu-IN", "hi-IN", "kn-IN", "ml-IN", "mr-IN", "od-IN", "pa-IN", "ta-IN", "te-IN"}
+
+client = None
+spent = 0.0  # rupees since Bolo started
+later = ThreadPoolExecutor(4).submit  # runs a call in the background, so Esc works while Sarvam thinks
+
+
+def connect():
+    """Read the key from the environment or .env. Real environment variables win over the file."""
+    global client
+    env = Path(__file__).with_name(".env")
+    for line in env.read_text(encoding="utf-8-sig").splitlines() if env.exists() else []:
+        name, sep, value = line.partition("=")
+        if sep and not name.lstrip().startswith("#"):
+            os.environ.setdefault(name.strip(), value.strip().strip("\"'"))
+    key = os.environ.get("SARVAM_API_KEY")
+    if not key:
+        raise SystemExit("There is no Sarvam key yet. Copy .env.example to .env and put your key after SARVAM_API_KEY=")
+    client = SarvamAI(api_subscription_key=key, timeout=30)
+
+
+def charge(rupees):
+    global spent
+    spent += rupees
+
+
+def measure(wav):
+    """(seconds, loudest sample out of 32767) of a recording."""
+    with wave.open(io.BytesIO(wav)) as sound:
+        samples = array.array("h", sound.readframes(sound.getnframes()))
+        return len(samples) / sound.getframerate(), max(max(samples, default=0), -min(samples, default=0))
+
+
+def hear(wav, terms):
+    """What was said, word for word, and the language, such as 'ta-IN'."""
+    result = client.speech_to_text.transcribe(
+        file=("speech.wav", wav, "audio/wav"), model="saaras:v4", mode="codemix", language_code="unknown",
+        keyterms=terms[:50])
+    charge(measure(wav)[0] / 60 * HEAR_MINUTE)
+    return same_letters((result.transcript or "").strip()), result.language_code
+
+
+def dictate(wav, words, english=False):
+    """Finished text: punctuated, without "um" and false starts, with the user's own words spelled right."""
+    style = {"preset": "clean"} | ({"rules": "Translate the text into English."} if english else {})
+    vocabulary = {"vocabulary": [{"word": word} for word in words[:1000]]} if words else {}
+    result = client.dictate.transcribe(
+        file=("speech.wav", wav, "audio/wav"), language_code="auto", mode="codemix", style=style, **vocabulary)
+    charge(measure(wav)[0] / 60 * DICTATE_MINUTE)
+    return result.text.strip()
+
+
+def chat(model, system, user, **options):
+    response = client.chat.completions_v2(
+        model=model, temperature=0, messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+        **options)
+    if usage := response.usage:
+        cached = (usage.prompt_tokens_details and usage.prompt_tokens_details.cached_tokens) or 0
+        fresh_price, cached_price, reply_price = PER_MILLION[model]
+        charge(((usage.prompt_tokens - cached) * fresh_price + cached * cached_price
+                + usage.completion_tokens * reply_price) / 1e6)
+    return response.choices[0].message.content or ""
+
+
+def speak(text, language):
+    """The text as a spoken WAV, in the user's language when Sarvam has a voice for it."""
+    text = text[:300]
+    result = client.text_to_speech.convert(
+        text=text, language_code=language if language in VOICES else "en-IN", model="bulbul:v4-flash",
+        output_audio_codec="wav")
+    charge(len(text) * SPEAK_LETTER)
+    return base64.b64decode(result.audios[0])
+
+
+def explain(error):
+    """A failed request, in words the user can act on."""
+    status = getattr(error, "status_code", None)
+    if status in (401, 403):
+        return "Sarvam didn't accept the key in your .env file."
+    if status == 402:
+        return "Your Sarvam credit is used up."
+    if status == 429:
+        return "Too many requests for the moment. Wait a few seconds and try again."
+    if status:
+        return f"Sarvam couldn't handle that (error {status}). Try again."
+    if isinstance(error, httpx.TimeoutException):
+        return "Sarvam took too long to answer. Try again."
+    if isinstance(error, httpx.TransportError):
+        return "I can't reach Sarvam. Check your internet connection."
+    return str(error) if isinstance(error, OSError) else f"Something went wrong: {type(error).__name__}"

@@ -1,0 +1,5 @@
+.env
+names.txt
+PLAN.md
+__pycache__/
+.ruff_cache/
