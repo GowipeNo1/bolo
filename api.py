@@ -35,10 +35,14 @@ def home():
     return folder
 
 
+def read_lines(path):
+    """The lines of .env or names.txt, also when Notepad or PowerShell saved it as UTF-16."""
+    return path.read_text(encoding="utf-8-sig", errors="ignore").replace("\0", "").splitlines() if path.exists() else []
+
+
 def load_key():
     """The key from .env or the environment, or None. What is in .env wins, so a key saved in the window stays."""
-    env = home() / ".env"
-    for line in env.read_text(encoding="utf-8-sig", errors="ignore").replace("\0", "").splitlines() if env.exists() else []:
+    for line in read_lines(home() / ".env"):
         name, _, value = line.partition("=")
         if (value := value.strip().strip("\"'")) and re.fullmatch(r"\w+", name.strip()):
             os.environ[name.strip()] = value
@@ -63,14 +67,17 @@ def connect():
     client = SarvamAI(api_subscription_key=key, timeout=30)
 
 
+def save_line(path, line, replaces):
+    """Add a line to a file, in place of those that `replaces` picks. Every other line stays as it is."""
+    kept = [old for old in read_lines(path) if not replaces(old)]
+    fresh = path.with_name(".env.new")  # swapped in when complete, so a crash can't lose anything. Git ignores this name
+    fresh.write_text("\n".join([*kept, line]) + "\n", encoding="utf-8")
+    os.replace(fresh, path)
+
+
 def save_setting(name, value):
-    """Use a setting now, and keep it in .env for the next start. Every other line stays as it is."""
-    env = home() / ".env"
-    lines = env.read_text(encoding="utf-8-sig", errors="ignore").replace("\0", "").splitlines() if env.exists() else []
-    kept = [line for line in lines if line.partition("=")[0].strip() != name]
-    fresh = env.with_name(".env.new")  # swapped in when complete, so a crash can't lose the key
-    fresh.write_text("\n".join([*kept, f"{name}={value}"]) + "\n", encoding="utf-8")
-    os.replace(fresh, env)
+    """Use a setting now, and keep it in .env for the next start."""
+    save_line(home() / ".env", f"{name}={value}", lambda line: line.partition("=")[0].strip() == name)
     os.environ[name] = value  # last, so nothing goes on when it couldn't be saved
 
 

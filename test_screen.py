@@ -319,6 +319,7 @@ def check_window():
     print("0. Bolo's own window")
     import tkinter
 
+    import apps
     import window
     asked, stopped, saved = [], [], []
     root = tkinter.Tk()
@@ -345,6 +346,24 @@ def check_window():
     for _ in range(window.MOST_LINES + 50):
         own.add("x", "working")
     assert int(own.text.index("end").split(".")[0]) <= window.MOST_LINES + 2, "the transcript doesn't grow forever"
+    own.clear()
+    learned, real = [], apps.learn
+    apps.learn = lambda *words: learned.append(words) or words[0] != "bad"
+    own.correct()
+    assert not own.line.get() and "Select" in own.detail.cget("text"), "it says what to do first"
+    own.add("I met Byju today.", "done")
+    own.text.tag_add("sel", "1.6", "1.11")  # a double-click takes the space too
+    own.correct()
+    assert own.line.get() == "Byju -> ", "it waits for the right word"
+    own.send()
+    assert not learned and own.line.get() == "Byju -> ", "nothing is learned without one"
+    own.line.insert("end", "Baiju")
+    own.send()
+    assert learned == [("Byju", "Baiju")] and not own.line.get() and asked == ["open brave"], "it isn't a request"
+    own.line.insert(0, "bad -> x")
+    own.send()
+    assert own.word.cget("text") == window.NAMES["problem"]
+    apps.learn = real
     own.clear()
     with_real, api.save_setting = api.save_setting, lambda *setting: saved.append(setting)
     own.aloud.set(True), own.switch_voice()

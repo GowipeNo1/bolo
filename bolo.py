@@ -456,11 +456,12 @@ def handle(vk, window, wav):
     elif vk == VK_DO:
         words = [name.title() for name in [*apps.BROWSERS, *apps.SITES, *apps.APPS]]
         request, language = sarvam(api.hear, wav, names[:15] + words)
+        request = apps.corrected(request)
         if request:
             show(f"“{request}”", "thinking")
             state, text = do(request, window)
     else:
-        request = sarvam(api.dictate, wav, names, english=vk == VK_ENGLISH)
+        request = apps.corrected(sarvam(api.dictate, wav, names, english=vk == VK_ENGLISH))
         if request:
             state, text = write(request, window)
     if not request:

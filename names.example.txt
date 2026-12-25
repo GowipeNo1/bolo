@@ -4,3 +4,5 @@
 # Add a phone number, an email address or both to message that person by name:
 # Amma = 98765 43210
 # Boss = boss@example.com, 98765 43211
+# When Bolo keeps hearing a word wrong, write the wrong one, an arrow and the right one:
+# Byju -> Baiju

@@ -21,6 +21,8 @@ on it opens the window again.
 
 ![The island at rest, listening, working and done](island.png)
 
+**It learns your words.** When Bolo gets a name wrong, select it in the transcript, press **Correct** and write it the right way.
+
 No microphone at hand? Type the request in the line at the bottom of Bolo's window and press Enter. Bolo then works in the
 window behind its own.
 
@@ -89,6 +91,7 @@ Two things are optional:
 | `build.cmd` | makes `Bolo.exe`, which runs without Python and keeps the key and names in `%APPDATA%\Bolo` |
 | `window.py`, `island.py`, `overlay.py` | Bolo's window, its island, and what feeds them |
 | `api.py` | every Sarvam call, and what it costs |
+| `test_speech.py` | records 40 lines in your own voice once, then checks as often as you like what Bolo makes of them |
 | `chat.py` | the smallest possible Sarvam call, to check your key |
 
 ## What leaves your computer

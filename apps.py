@@ -3,6 +3,7 @@ import difflib
 import functools
 import os
 import re
+import unicodedata
 import webbrowser
 from collections import namedtuple
 from datetime import datetime, timedelta
@@ -88,6 +89,9 @@ def is_known(name, only_common=False):
     return name in BROWSERS or name in APPS or name in SITES or (not only_common and name in installed())
 
 
+CONTACT = re.compile(r"\S+@\S+|[+(]*\d[\d\s()./–—-]{5,}")  # an email address or a phone number
+
+
 def starter(name, browser="default"):
     """The action that opens something, or None. An installed app wins over its website, unless a browser was named."""
     if name in BROWSERS or name in APPS:
@@ -98,17 +102,47 @@ def starter(name, browser="default"):
     return ("run", f"shell:AppsFolder\\{entry}") if entry else None
 
 
+def corrections():
+    """The lines in names.txt such as 'Byju -> Baiju', as {'byju': 'Baiju'}."""
+    parts = (line.partition("#")[0].partition("->") for line in api.read_lines(api.home() / "names.txt"))
+    return {unicodedata.normalize("NFC", wrong.strip()).lower(): right.strip() for wrong, _, right in parts if wrong.strip() and right.strip()}
+
+
+def corrected(text):
+    """What Sarvam heard, with the words the user corrected before. Only whole words, but 'Byju-க்கு' counts as one."""
+    learned = corrections()
+    if not learned:
+        return text
+    letters = {wrong: "A-Za-z0-9_" if wrong.isascii() else r"\w\u0900-\u0dff" for wrong in learned}  # \w misses vowel signs
+    either = "|".join(f"(?<![{letters[wrong]}]){re.escape(wrong)}(?![{letters[wrong]}])" for wrong in sorted(learned, key=len, reverse=True))
+    return re.sub(either, lambda found: learned[found[0].lower()], text, flags=re.I)
+
+
+def learn(wrong, right):
+    """Keep a correction in names.txt. False if it can't be one."""
+    wrong, right = (" ".join(unicodedata.normalize("NFC", word).split(" ")).strip() for word in (wrong, right))
+    for word in (wrong, right):
+        if len(word) > 64 or not any(map(str.isalnum, word)) or re.search(r"[#=@\r\n\t]|->", word) or CONTACT.search(word):
+            return False
+    if wrong == right:
+        return False
+    api.save_line(api.home() / "names.txt", f"{wrong} -> {right}",
+                  lambda line: "->" in line and line.partition("->")[0].strip().lower() == wrong.lower())
+    return True
+
+
 def people():
     """names.txt, the user's own list. 'Amma = 98765 43210, amma@example.com'; a line with only a name teaches spelling."""
-    path, found = api.home() / "names.txt", {}
-    for line in path.read_text(encoding="utf-8-sig").splitlines() if path.exists() else []:
-        name, given, details = line.partition("#")[0].partition("=")
+    found = {}
+    for line in api.read_lines(api.home() / "names.txt"):
+        wrong, learned, right = line.partition("#")[0].partition("->")
+        name, given, details = (right if learned else wrong).partition("=")
         details = details if given else name  # "Amma 98765 43210" works too
         # Names go to Sarvam to be spelled right. A number or an address must never go with them.
-        name = " ".join(re.sub(r"\S+@\S+|[+(]*\d[\d\s()./–—-]{5,}|[:,]", " ", name).split())[:64]
+        name = " ".join(re.sub(rf"{CONTACT.pattern}|[:,]", " ", name).split())[:64]
         email = re.search(r"[^\s,=]+@[^\s,=]+", details)
         phone = re.sub(r"\D", "", details.replace(email[0], "") if email else details).lstrip("0")
-        if name:
+        if name and not (learned and name.lower() in found):
             phone = "91" + phone if len(phone) == 10 else phone  # an Indian number without its country code
             found[name.lower()] = Person(name, phone if 8 <= len(phone) <= 15 else "", email[0] if email else "")
     return found

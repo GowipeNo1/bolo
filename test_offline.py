@@ -662,6 +662,38 @@ def test_full_screen():
     assert not win.is_full_screen(1, screen_size)
 
 
+def test_learned_words():
+    with tempfile.TemporaryDirectory() as folder:
+        api.home = lambda: Path(folder)
+        names = Path(folder) / "names.txt"
+        assert apps.corrected("Byju came") == "Byju came", "nothing learned yet"
+        assert apps.learn("Byju", "Baiju") and names.read_text(encoding="utf-8") == "Byju -> Baiju\n"
+        names.write_text("# mine\nAmma = 98765 43210\nByju -> Baiju", encoding="utf-8-sig")
+        assert apps.learn("கெவின்", "Kavin") and apps.learn(" byju ", "Baiju R") and apps.learn("Mama", "Amma")
+        assert names.read_text(encoding="utf-8").splitlines() == [
+            "# mine", "Amma = 98765 43210", "கெவின் -> Kavin", "byju -> Baiju R", "Mama -> Amma"], "one correction for each word"
+        assert apps.corrected("BYJU, Byju-க்கு சொல்லு. Byjus") == "Baiju R, Baiju R-க்கு சொல்லு. Byjus", "whole words only"
+        assert apps.corrected("கெவின் வந்தான், கெவின்ஸ்") == "Kavin வந்தான், கெவின்ஸ்", "also in Indian scripts"
+        assert list(apps.people()) == ["amma", "kavin", "baiju r"], "the right spelling goes to Sarvam, the wrong one doesn't"
+        assert apps.person("Amma").phone == "919876543210", "a correction doesn't cost Amma her number"
+        for wrong, right in (("", "x"), ("x", ""), ("x", "x"), ("a\nb", "c"), ("x" * 65, "y"), ("a", "b # c"), ("a = b", "c"), ("a", "98765 43210"),
+                             ("a", "me@example.com"), ("a -> b", "c"), ("...", "c")):
+            assert not apps.learn(wrong, right), (wrong, right)
+        assert apps.learn("byju raj", "Biju Raj") and apps.corrected("Byju Raj, Byju") == "Biju Raj, Baiju R", "the longer one first"
+        assert apps.learn("iphone", "iPhone") and apps.corrected("my iphone") == "my iPhone", "only the capitals may differ"
+        assert apps.learn("back", r"C:\1") and apps.corrected("back") == r"C:\1", "taken literally"
+
+
+def test_corrected_speech():
+    apps.corrected = lambda text: text.replace("Byju", "Baiju")
+    seen = []
+    api.dictate, api.hear = lambda *_, **__: "Byju is here", lambda *_: ("search Byju", "en-IN")
+    bolo.write, bolo.do = lambda text, window: ("done", seen.append(text)), lambda text, window: ("done", seen.append(text) or text)
+    bolo.show, win.process_id = lambda *_: None, lambda window: 0
+    bolo.handle(bolo.VK_TYPE, 1, b""), bolo.handle(bolo.VK_DO, 1, b""), bolo.handle(bolo.VK_DO, 1, "about Byju's")
+    assert seen == ["Baiju is here", "search Baiju", "about Byju's"], "what the user typed stays as it is"
+
+
 def test_settings():
     with tempfile.TemporaryDirectory() as folder:
         api.home = lambda: Path(folder)

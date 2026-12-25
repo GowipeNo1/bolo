@@ -13,6 +13,7 @@ import webbrowser
 from pathlib import Path
 
 import api
+import apps
 import win
 from overlay import DOTS
 
@@ -154,8 +155,9 @@ class Window:
         head.pack(fill="x", pady=(self.px(10), self.px(8)))
         self.label(head, "Transcript", 11, weight="bold").pack(side="left")
         self.button(head, "Clear", self.clear).pack(side="right")
+        self.button(head, "Correct", self.correct).pack(side="right", padx=(0, self.px(6)))
         self.text = tk.Text(side, width=34, height=5, bg=BACK, fg=INK, font=("Nirmala UI", 10), wrap="word", bd=0, state="disabled",
-                            highlightthickness=0, selectbackground=LINE, selectforeground=INK, spacing3=self.px(3), cursor="arrow")
+                            highlightthickness=0, selectbackground=READY, inactiveselectbackground=READY, selectforeground=BACK, spacing3=self.px(3), cursor="arrow")
         self.text.pack(fill="both", expand=True)
         self.text.tag_config("asked", font=("Nirmala UI", 11, "bold"), spacing1=self.px(12))
         self.text.tag_config("step", foreground=FAINT, lmargin1=self.px(12), lmargin2=self.px(12))
@@ -220,9 +222,36 @@ class Window:
         self.line.focus_set()
 
     def send(self):
-        if request := self.line.get().strip():
-            self.line.delete(0, "end")
+        request = self.line.get().strip()
+        wrong, arrow, right = request.partition("->")
+        if not request or arrow and not right.strip():
+            return
+        self.line.delete(0, "end")
+        if arrow:
+            self.learn(wrong.strip(), right.strip())
+        else:
             self.ask(request)
+
+    def correct(self):
+        """Put the word selected in the transcript in the line, for the user to write the right one behind it."""
+        wrong = self.text.get("sel.first", "sel.last").strip() if self.text.tag_ranges("sel") else ""
+        self.word.config(text="Correct a word", fg=INK)
+        if not wrong or "\n" in wrong:
+            self.detail.config(text="Select the wrong word in the transcript first, then press Correct.")
+            return
+        self.detail.config(text="Write the right word behind the arrow below, and press Enter.")
+        self.line.delete(0, "end")
+        self.line.insert(0, f"{wrong} -> ")
+        self.line.focus_set()
+
+    def learn(self, wrong, right):
+        try:
+            if apps.learn(wrong, right):
+                self.add(f"From now on I write {right} when I hear {wrong}.", "done")
+            else:
+                self.add("I can't learn that. Give me one wrong word and the right one.", "problem")
+        except OSError as error:
+            self.add(f"I couldn't save that: {error.strerror}", "problem")
 
     def switch_voice(self):
         try:
