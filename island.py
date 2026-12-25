@@ -16,6 +16,7 @@ BACK, EDGE, INK, FAINT = "#0b0a09", "#3a352c", "#ffffff", "#a4a9b3"
 WIDTH, HEIGHT, REST = 560, 260, (62, 28)  # the most it can grow to, and its size at rest, in pixels at normal scaling
 WRAP, LONGEST = 430, 300  # of a message: pixels, letters
 BARS = 4
+SHOWN = 10  # seconds that a ring stays
 WELCOME = "I'm up here. Hold F9 and talk, or click me to open Bolo."
 
 
@@ -134,3 +135,33 @@ class Island:
             half, x = self.px(8) * min(1.0, tall), first + i * self.px(7)
             self.sky.coords(bar, x, centre - half, x, centre + half)
             self.sky.itemconfig(bar, fill=DOTS[self.state])
+
+
+class Ring:
+    """A ring around something on the screen, to show where it is. It lets clicks through and fades after a while."""
+
+    def __init__(self, root, scale):
+        self.top, self.edge, self.until = tk.Toplevel(root), max(4, round(5 * scale)), 0.0
+        self.top.withdraw()
+        self.top.overrideredirect(True)
+        self.top.attributes("-topmost", True, "-transparentcolor", BACK)
+        self.sky = tk.Canvas(self.top, bg=BACK, highlightthickness=0)
+        self.sky.pack(fill="both", expand=True)
+
+    def around(self, left, top, right, bottom):
+        gap = 2 * self.edge
+        width, height = right - left + 2 * gap, bottom - top + 2 * gap
+        self.sky.delete("all")
+        self.sky.create_rectangle(self.edge, self.edge, width - self.edge, height - self.edge, outline=DOTS["ready"], width=self.edge)
+        self.top.geometry(f"{width}x{height}+{left - gap}+{top - gap}")
+        self.top.deiconify()
+        self.top.update_idletasks()
+        handle = user32.GetAncestor(self.top.winfo_id(), 2)
+        user32.SetWindowLongW(handle, -20, user32.GetWindowLongW(handle, -20) | 0x080800A0)  # as the island, with clicks passing through
+        user32.SetWindowPos(handle, -1, left - gap, top - gap, width, height, 0x10)
+        self.until = time.monotonic() + SHOWN
+
+    def tick(self, over=False):
+        if self.until and (over or time.monotonic() > self.until):
+            self.until = 0.0
+            self.top.withdraw()

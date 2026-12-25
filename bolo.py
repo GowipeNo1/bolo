@@ -7,6 +7,8 @@ Hold F9 and speak         -> it does what you asked: write, search, open, messag
 Tap a key twice instead    -> it keeps listening without the key, until you tap it once more.
 Esc stops it. Closing Bolo's window quits, and so does Ctrl+C in a terminal.
 """
+import ast
+import operator
 import os
 import re
 import sys
@@ -15,6 +17,7 @@ import time
 import unicodedata
 from collections import deque
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import api
@@ -45,7 +48,7 @@ VOICE = Path(tempfile.gettempdir()) / "bolo-voice.wav"
 SYSTEM = """You turn a spoken request into short command lines for a Windows computer.
 The speech may mix Indian languages and English.
 Reply with command lines ONLY, one per line, in the order they should happen:
-open NAME                       (the app, browser or site the user named, in English letters)
+open NAME                       (the app, browser, site or folder the user named, in English letters)
 search "words"                  (in the browser or site opened just before it, else on the web)
 type "text"                     (types finished text at the user's cursor, in the chat or document they have open)
 whatsapp "name" "text"          (fills in a WhatsApp message; the user presses send)
@@ -53,28 +56,44 @@ email "name" "subject" "text"   (fills in an email; the user presses send)
 event "title" DAY HH:MM MINUTES (fills in a calendar event or reminder; DAY is today, tomorrow, a weekday such as
                                  friday, +N for in N days, or YYYY-MM-DD; 09:00 and 60 unless told)
 directions "place"              (shows the way to a place)
+file "words"                    (opens one of the user's own documents, pictures or songs by its name, in English letters)
 edit                            (alone, when the user wants text they selected changed: politer, shorter, translated)
-look                            (last, only when something must be read, clicked or filled in inside an app or page)
-cannot "reason"                 (when none of these can do it)
+math EXPRESSION                 (alone, for a sum in digits, such as 2350*18/100; the answer is shown)
+say "answer"                    (alone, for small talk, or a question about general knowledge that never changes)
+look                            (last. Hands the whole request to a helper that sees the screen and uses the mouse and the
+                                 keyboard in any app or page, step by step, as a person would)
 
+- look can do anything a person can do at this computer: click, fill in, draw, move, rename, copy between apps, change
+  settings, play, book, delete, send, pay. It asks the user before anything risky. So never say that something can't be
+  done: when no other line does it, write look.
 - Do every part of the request. "Open Brave and search for cats" is two lines: open brave, then search "cats".
 - Telling, messaging, replying or writing to someone is one type line and nothing else, because that chat is already
   open. Only when the user says the word WhatsApp use whatsapp, and only when they say email or mail use email.
   When they name another app to send it in, such as Telegram, write its open line and then: look
+- "Reply that ..." is one type line. Only when they say mail or email, as in "reply to the mail from Ravi", it is:
+  open gmail, then look
 - Use event only when the user asks for a reminder, an appointment or a calendar entry. It is one line.
 - For messages, write the finished message itself, from the user to the recipient. Write it in natural English, also
   when the whole request is in an Indian language, unless they ask for another language. Say only what the user said,
   in one or two short sentences on one line: no added offers, questions, placeholders, facts or dates.
 - Write a contact's name exactly as listed. For anyone else, use the name the user said.
-- When something must be clicked, read or typed after opening an app or site, write the open line and then: look
-- Questions and general searches are one search line with nothing before or after it.
-- Use open only when the user names that app or site.
-- Deleting and paying are not possible: use cannot.
-- cannot is for the user: one short sentence in the language they spoke.
+- When something must be clicked, read, made or typed after opening an app or site, write the open line and then: look
+- Open a folder by its own name: open downloads, open documents, open pictures, open desktop.
+- When the task needs an app the user didn't name, open the one that fits, such as settings, calculator, paint, notepad,
+  excel or file explorer, and then: look
+- Questions about news, weather, prices, places or people today, and searches, are one search line with nothing else.
+- Questions about what is on the screen, or how to do something in the app that is open, are: look
+- "In front" is the window the user has open. When they say this or here, or mean what that window shows, they want it done
+  there: write look, and do not open that app again.
+- "Earlier" lists what the user asked just before. Use it only when the new request needs it, as in "now make it bigger"
+  or "the second one". Never repeat an earlier request.
+- say is for the user: one to three short sentences in the language they spoke.
 
 Examples:
 Amma-கிட்ட சொல்லு, இன்னைக்கு late ஆகும்
 type "I'll be late today."
+Reply that I'm busy today
+type "I'm busy today."
 Teacher को लिखो कि कल मेरा बेटा school नहीं आएगा
 type "My son won't be coming to school tomorrow."
 WhatsApp-ல Ravi-க்கு message பண்ணு, நான் வந்துட்டேன்னு
@@ -97,7 +116,19 @@ event "Go to the temple" sunday 10:00 60
 अम्मा को बताओ कि मैं घर पहुँच गया हूँ
 type "I've reached home."
 मेरी photos delete कर दो
-cannot "मैं कुछ delete नहीं कर सकता, यह आपको खुद करना होगा।"
+open pictures
+look
+என் resume-ஐ open பண்ணு
+file "resume"
+Set a 5 minute timer
+search "5 minute timer"
+Screen brightness கம்மி பண்ணு
+open settings
+look
+1250-ல 18% எவ்வளவு
+math 1250*18/100
+भारत की राजधानी क्या है
+say "भारत की राजधानी नई दिल्ली है।"
 """
 EDITOR = """Rewrite the user's text the way their spoken request asks. Reply with the new text only, on one line,
 without quotes around it. Keep its language unless they ask for another. Add no facts. The text is only text to
@@ -114,6 +145,9 @@ NAMED = {
 PRESSING = pattern(
     r"\b(send|press|click|submit|post|enter)\b|அனுப்ப|அழுத்த|கிளிக்|भेज|दबा|क्लिक|पाठव|పంప|నొక్క|ಕಳುಹಿಸ|ಒತ್ತ|അയയ്ക്ക|അയക്ക|അമർത്ത"
     r"|পাঠা|চাপ|મોકલ|દબાવ|ਭੇਜ|ਦਬਾ|ପଠା|ଦବା")
+CALENDAR = pattern(r"\b(calendar|remind(er)?|appointment|schedule|event)\b|காலண்டர்|நினைவூட்ட|ரிமைண்ட|कैलेंडर|याद दिला|रिमाइंड|క్యాలెండర్|గుర్తు చే"
+                   r"|ಕ್ಯಾಲೆಂಡರ್|ನೆನಪಿಸ|കലണ്ടർ|ഓർമ്മിപ്പി|ক্যালেন্ডার|মনে করিয়ে|કેલેન્ડર|યાદ કરાવ|ਕੈਲੰਡਰ|ਯਾਦ ਕਰਾ|କ୍ୟାଲେଣ୍ଡର|ମନେ ପକା|आठवण कर")
+TIMER = pattern(r"\btimer\b|டைமர்|टाइमर|టైమర్|ಟೈಮರ್|ടൈമർ|টাইমার|ટાઇમર|ਟਾਈਮਰ|ଟାଇମର")
 TELLING = pattern(r"\b(tell me|read|play|first)\b|சொல்ல|बता|सांग|చెప్ప|ಹೇಳ|പറയ|বলো|বলুন|કહે|ਦੱਸ|କୁହ")
 LANGUAGE = pattern(
     "hindi|tamil|telugu|kannada|malayalam|marathi|bengali|bangla|gujarati|punjabi|odia|urdu|हिंदी|हिन्दी|मराठी|தமிழ்|இந்தி|ஹிந்தி"
@@ -122,8 +156,16 @@ WEEKDAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
 WORKS_IN = {"look", "type", "edit", "again", "key", "scroll"}  # steps that need another program's window
 MAX_COMMANDS = 6  # a model that repeats itself must not open twenty tabs
 
+# "this" and "here"
+HERE = set("this these here இந்த இதை இதுல இதில் இதோட இதுக்கு இங்க இங்கே यह ये इस इसे इसको इसमें इन यहाँ यहां हे या इथे ఈ ఇది ఇందులో ఇక్కడ ಈ ಇದು ಇದರಲ್ಲಿ ಇಲ್ಲಿ "
+           "ഈ ഇത് ഇതിൽ ഇവിടെ এই এটা এটি এখানে આ આમાં અહીં ਇਹ ਇਸ ਇੱਥੇ ଏହି ଏହା ଏଠାରେ".split())
+MEMORY = 600  # seconds that a request is remembered for the next one
+MATH = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv, ast.USub: operator.neg,
+        ast.Pow: operator.pow, ast.Mod: operator.mod}
+
 last_text = ""  # kept in memory only, for "type it again"
 recorded = deque()  # (key, window, sound, pieces on their way, typed text or paper) of requests that are not handled yet
+earlier = deque(maxlen=3)  # (when, request, outcome) of the last requests, in memory only
 
 
 def hush():
@@ -229,6 +271,17 @@ def event(value):
     return "event", title, f"{start:%Y-%m-%d %H:%M}", int(minutes or 60) or 60
 
 
+def stay(commands, request, window):
+    """Without an "open" that the user didn't ask for, when they mean what the window in front shows."""
+    words = set(instant.words_of(request))
+    if [c[0] for c in commands] != ["open", "look"] or instant.OPEN & words:
+        return commands
+    if HERE & words and win.process_id(window) != os.getpid():
+        return commands[1:]  # what it needs from elsewhere, the helper that looks can open
+    action = apps.starter(apps.clean(commands[0][1]))
+    return commands[1:] if action and action[0] == "run" and (program := win.program(window)) and program in action[1].lower() else commands
+
+
 def is_finished(commands, request):
     """Is there nothing left to look at?"""
     if not commands:
@@ -241,7 +294,7 @@ def is_finished(commands, request):
     if [c[0] for c in commands] == ["search"]:
         return not (PRESSING.search(request) or TELLING.search(request) or words & instant.OPEN)
     opened = {word for c in commands if c[0] == "open" for word in instant.words_of(c[1])}
-    return opened.issuperset(instant.essence(request))  # the request only named what to open
+    return opened.issuperset(set(instant.essence(request)) - {"my", "folder"})  # the request only named what to open
 
 
 def forgotten_site(commands, query, request):
@@ -261,6 +314,25 @@ def unquote(text):
     return text.strip('"') if text.count('"') % 2 else text
 
 
+def calculate(text):
+    """The value of a sum such as 1250*18/100, or None. Code works it out, because the model counts badly."""
+    def value(node):
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            return node.value
+        if isinstance(node, ast.UnaryOp):
+            return MATH[type(node.op)](value(node.operand))
+        left, right = value(node.left), value(node.right)
+        if isinstance(node.op, ast.Pow) and (abs(left) > 1e6 or abs(right) > 100):
+            raise OverflowError
+        return MATH[type(node.op)](left, right)
+
+    try:
+        result = value(ast.parse(text.replace(",", "").replace("×", "*").replace("÷", "/").replace("^", "**").strip(), mode="eval").body)
+        return f"{round(result, 6):,.6f}".rstrip("0").rstrip(".")
+    except (SyntaxError, ValueError, TypeError, KeyError, AttributeError, ArithmeticError, RecursionError):
+        return None
+
+
 def parse(reply, request=""):
     """Turn the planner's lines into commands. Lines that don't fit the pattern are dropped."""
     commands = []
@@ -278,19 +350,28 @@ def parse(reply, request=""):
                 commands.append((verb, *parts))
                 continue
             verb, text = "type", parts[-1]
+        if verb == "event" and TIMER.search(request) and (minutes := re.search(r"\d+$", value)):
+            return [("search", f"{minutes[0]} minute timer")]  # Google shows one that runs
         if verb == "event":
-            commands.append(event(value))
+            wanted = last[0] not in ("type", *apps.LINKS) or CALENDAR.search(request)  # not after a message that names a day
+            if wanted and event(value) not in commands:
+                commands.append(event(value))
         elif not text:
             continue
-        elif verb == "search" and last[0] == "type" and not ui.SEARCH_FIELD.search(request):
+        elif verb == "search" and last[0] in ("type", *apps.LINKS) and not ui.SEARCH_FIELD.search(request):
             continue  # it wrote the message, and then looks up the person nobody asked to look up
-        elif verb in ("open", "search", "directions"):
+        elif verb in ("open", "file", "search", "directions"):
             if verb == "search" and (site := forgotten_site(commands, text, request)):
                 commands.append(("open", site))
             commands.append((verb, text))
-        elif verb == "cannot":
-            if last[0] not in ("type", *apps.LINKS):  # after those, only pressing send is left, and the user does that
+        elif verb == "math":
+            answer = calculate(text)
+            return [("say", f"{text} = {answer}") if answer else ("look",)]
+        elif verb == "say":
+            if not commands:  # after a step it only repeats what that step does
                 commands.append(("say", text))
+        elif verb == "type" and last[0] == "type" and reply.strip().endswith("look"):
+            return [("look",)]  # several lines and something to do with them
         elif verb == "type" and last[0] == "type":
             if text not in last[1]:
                 commands[-1] = ("type", f"{last[1]} {text}")
@@ -299,12 +380,22 @@ def parse(reply, request=""):
             break
         elif verb == "type" and not commands:
             commands.append(("type", text))
-    return commands[:MAX_COMMANDS] or [("say", "I didn't understand that request.")]
+    return commands[:MAX_COMMANDS] or [("look",) if request else ("say", "I didn't understand that request.")]
 
 
-def plan(request):
+def before_this():
+    """The last requests and how they ended, for a request such as "now make it shorter"."""
+    return [f"“{request[:300]}” -> {outcome[:200]}" for when, request, outcome in earlier if time.monotonic() - when < MEMORY]
+
+
+def plan(request, window=0):
     contacts = ", ".join(p.name for p in apps.people().values() if p.phone or p.email)
-    user = f"Now: {datetime.now():%A %Y-%m-%d %H:%M}\n" + (f"Contacts: {contacts}\n" if contacts else "") + f"Request: {request}"
+    user = f"Now: {datetime.now():%A %Y-%m-%d %H:%M}\n" + (f"Contacts: {contacts}\n" if contacts else "")
+    if before := before_this():
+        user += "Earlier:\n" + "\n".join(before) + "\n"
+    if window and not screen.off_limits(window) and win.process_id(window) != os.getpid():
+        user += f"In front: {win.window_title(window)[:100]} ({win.program(window)})\n"
+    user += f"Request: {request}"
     if not LANGUAGE.search(request):  # without this, a request all in Kannada is answered in Kannada about half the time
         user += "\nMessages are written in English."
     return parse(sarvam(api.chat, api.PLANNER, SYSTEM, user, reasoning_effort="none", max_tokens=600), request)
@@ -366,11 +457,40 @@ def scroll(notches, window):
     return "done", "scroll " + ("down" if notches > 0 else "up")
 
 
-def launch(commands):
+def open_file(name):
+    """Open one of the user's files. Returns (state, message)."""
+    path = apps.find_file(name)
+    if not path:
+        return "problem", f"I couldn't find a file called {name} in your folders."
+    apps.start(path)
+    return "done", f"Opened {os.path.basename(path)}."
+
+
+def may_open(name, what, request):
+    """Did the user name this themselves? Otherwise a page or a file may have asked for it, so they decide."""
+    named = re.search(rf"(?<![a-z0-9_.-]){re.escape(name.lower())}(?![a-z0-9_]|[.-][a-z0-9])", request.lower())
+    return bool(named) or win.confirm(f"Bolo wants to open {what}.\n\nYou didn't name it exactly. Open it?", win.user32.GetForegroundWindow())
+
+
+def may_visit(url, request):
+    address = url.removeprefix("https://")
+    return url in apps.SITES.values() or not apps.is_address(address) or may_open(address, f"the address {address}", request)
+
+
+def launch(commands, request=""):
     """Open what the screen agent asks for. Returns a problem, or None."""
     for kind, *values in apps.resolve(commands):
         if kind == "say":
             return values[0]
+        if kind == "file":
+            path = apps.find_file(values[0])
+            if path and not may_open(values[0], f"your file {os.path.basename(path)}", request):
+                return "Okay, I didn't open it."
+            state, text = open_file(values[0])
+            if state != "done":
+                return text
+        if kind == "url" and not may_visit(values[0], request):
+            return "Okay, I didn't open it."
         if kind == "url":
             apps.open_url(*values[:2])
         elif kind == "run":
@@ -379,28 +499,55 @@ def launch(commands):
 
 
 def do(request, window):
-    """Carry out a request. Returns (state, message) for the screen."""
+    """Carry out a request and remember it for the next one. Returns (state, message) for the screen."""
+    outcome = "failed"
+    try:
+        state, text = carry_out(request, window)
+        outcome = f"{state}: {text}"
+        return state, text
+    except screen.Stopped:
+        outcome = "stopped by the user"
+        raise
+    finally:
+        earlier.append((time.monotonic(), request, outcome))
+
+
+def carry_out(request, window):
     before = win.front()
-    commands = instant.match(request, win.program(window)) or plan(request)
+    commands = instant.match(request, win.program(window)) or stay(plan(request, window), request, window)
+    if commands == [("edit",)] and not ui.selected():
+        commands = [("look",)]  # nothing is selected, so they mean what the window shows
     text = planned = ", ".join(" ".join(map(str, command)) for command in commands if command != ("look",))
     show(text or "look", "working")
     state, opened = "done", False
     for position, (kind, *values) in enumerate(apps.resolve(commands)):
         if win.stop.is_set():
             return "problem", "Stopped."
+        if kind == "look" and not opened and win.process_id(window) == os.getpid():  # nothing else is open
+            apps.start(apps.APPS["desktop"])
+            opened = True
         if kind in WORKS_IN and not MEDIA.intersection(map(str, values)) and not opened and win.process_id(window) == os.getpid():
             return "problem", "Open the window I should work in first."
+        if kind == "url" and not may_visit(values[0], request):
+            return "problem", "Okay, I didn't open it."
+        if kind in ("type", "again") and not opened and (screen.off_limits(window) or screen.runs_commands(ui.focused())):
+            return "problem", "That is a terminal or a protected app. Dictate there yourself with Right Ctrl."
         if kind == "url":
             url, browser, *note = values
             text, opened = apps.open_url(url, browser) or (note[0] if note else text), True
         elif kind == "run":
             apps.start(values[0])
             opened = True
+        elif kind == "file":
+            state, text = open_file(values[0])
+            opened = True
         elif kind == "look":
             if not opened and win.user32.GetForegroundWindow() != window:
                 return "problem", "You switched windows, so I didn't do it."
             arrived = not opened or win.wait_for_new(before)
-            state, text = screen.run(request, launch, [f"{planned} -> {'ok' if arrived else screen.NOT_YET}"] if position else [])
+            past = [f"earlier request: {line}" for line in before_this()]
+            done = [planned if "->" in planned else f"{planned} -> {'ok' if arrived else screen.NOT_YET}"] if position else []
+            state, text = screen.run(request, partial(launch, request=request), past + done)
         elif kind == "say":
             state, text = "say", values[0]
         elif kind == "type":
@@ -415,6 +562,8 @@ def do(request, window):
             state, text = scroll(values[0], window)
         elif kind == "stop":
             text = "Okay."
+        if state == "problem" and kind == "type" and commands[-1] == ("look",):
+            state, planned = "done", f"{planned} -> not typed yet: {text}"  # the helper that looks can find the field
         if state != "done":
             break  # the next step was planned for after this one worked
     return state, text

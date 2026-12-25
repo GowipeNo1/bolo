@@ -3,6 +3,7 @@ import difflib
 import functools
 import os
 import re
+import time
 import unicodedata
 import webbrowser
 from collections import namedtuple
@@ -16,8 +17,15 @@ import api
 
 APPS = {
     "notepad": "notepad.exe", "calculator": "calc.exe", "file explorer": "explorer.exe", "settings": "ms-settings:",
-    "paint": "mspaint.exe",
+    "paint": "mspaint.exe", "downloads": "shell:Downloads", "documents": "shell:Personal", "desktop": "shell:Desktop",
+    "pictures": "shell:My Pictures", "videos": "shell:My Video", "music": "shell:My Music", "recycle bin": "shell:RecycleBinFolder",
 }
+FILE_PLACES = ("shell:Desktop", "shell:Downloads", "shell:Personal", "shell:My Pictures", "shell:My Music", "shell:My Video")
+# Files that only show something. A program or a script must be opened by the user.
+FILE_KINDS = set(".pdf .doc .docx .xls .xlsx .csv .ppt .pptx .odt .ods .odp .rtf .txt .md .jpg .jpeg .png .gif .webp .heic .bmp "
+                 ".mp3 .m4a .wav .flac .ogg .mp4 .mkv .mov .avi .webm".split())
+FILE_SECONDS = 4  # to look for one
+DOMAIN = re.compile(r"(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}", re.I)
 BROWSERS = {"brave": "brave.exe", "chrome": "chrome.exe", "edge": "msedge.exe", "firefox": "firefox.exe"}
 SITES = {
     "whatsapp": "https://web.whatsapp.com", "gmail": "https://mail.google.com", "youtube": "https://www.youtube.com",
@@ -56,8 +64,9 @@ Person = namedtuple("Person", "name phone email")
 
 def clean(name):
     """The name as the tables spell it: 'the Brave app' -> 'brave'."""
-    name = " ".join(re.sub(r"[\"'.,!?]", " ", name.lower()).split())
-    name = re.sub(r"^(the|my) | (app|application|website)$", "", name)
+    name = " ".join(re.sub(r"[\"',!?]|\.(?!\w)", " ", name.lower()).split())
+    name = re.sub(r"^(the|my) | (app|application|website|folder)$", "", name)
+    name = name.removesuffix(".exe")
     return ALIASES.get(name, name)
 
 
@@ -98,8 +107,42 @@ def starter(name, browser="default"):
         return "run", BROWSERS.get(name) or APPS[name]
     if name in SITES and (browser != "default" or name in WEB_ONLY or name not in installed()):
         return "url", SITES[name], browser
-    entry = find(name)
-    return ("run", f"shell:AppsFolder\\{entry}") if entry else None
+    if entry := find(name):
+        return "run", f"shell:AppsFolder\\{entry}"
+    return ("url", f"https://{name}", browser) if is_address(name) else None
+
+
+def is_address(name):
+    """Is this a web address such as bbc.com, and not a program or a file?"""
+    return bool(DOMAIN.fullmatch(name)) and not BLOCKED.search(name) and os.path.splitext(name)[1] not in FILE_KINDS
+
+
+def folder(place):
+    """The path of one of the user's folders, which can also be inside OneDrive. "" when there is none."""
+    try:
+        return comtypes.client.CreateObject("Shell.Application", dynamic=True).NameSpace(place).Self.Path
+    except (AttributeError, comtypes.COMError, OSError):
+        return ""
+
+
+def find_file(name):
+    """The newest document, picture or song whose name has all these words, or None."""
+    wanted = [w for w in re.findall(r"\w+", name.lower()) if w not in {"my", "the", "file", "document", "photo", "picture", "song", "a"}]
+    end, found = time.monotonic() + FILE_SECONDS, []
+    for place in FILE_PLACES if wanted else ():
+        for where, folders, files in os.walk(folder(place)):
+            folders[:] = [f for f in folders if not f.startswith((".", "$")) and f not in {"node_modules", "AppData"}]
+            for file in files:
+                stem, kind = os.path.splitext(file.lower())
+                if kind in FILE_KINDS and all(word in stem + kind for word in wanted):
+                    path = os.path.join(where, file)
+                    try:
+                        found.append((os.path.getmtime(path), path))
+                    except OSError:
+                        pass  # it was deleted meanwhile
+            if time.monotonic() > end:
+                return max(found)[1] if found else None
+    return max(found)[1] if found else None
 
 
 def corrections():

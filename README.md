@@ -32,6 +32,10 @@ window behind its own.
 
 ## What F9 can do
 
+Ask for anything you could do yourself with the mouse and keyboard. Some requests have a shortcut. For everything else Bolo
+looks at the window in front and works through it step by step: it clicks, types, drags, draws, scrolls, uses menus and
+keyboard shortcuts, and goes to other windows.
+
 | You say | What happens |
 |---|---|
 | Brave खोलो और YouTube पर A R Rahman songs search करो | that YouTube search opens in Brave |
@@ -42,6 +46,13 @@ window behind its own.
 | இதை English-ல மாத்து, or "make this polite" | the text you selected is rewritten in place |
 | What is this page about? | it looks at the window and answers, in the language you spoke |
 | Name-ல Kavin போடு, city Madurai, அப்புறம் draft save பண்ணு | it fills in the form in front of you, clicking and typing |
+| இந்த letter-ல Monday-க்கு பதிலா Wednesday-ன்னு மாத்தி save பண்ணு | it finds the word, replaces it and saves |
+| Make a new folder called Photos here and move the two photos into it | it does that in File Explorer, and asks before it moves them |
+| scan0001 file को invoice december नाम दे दो, और old draft delete कर दो | it renames one, and asks before it deletes the other |
+| எந்த இடத்துல date போடணும்னு காட்டு | it draws a ring around the place, and you click yourself |
+| 2350 का 18 percent कितना होता है | the answer, worked out by code and not by a model |
+| என் resume-ஐ open பண்ணு | it finds the newest file with that name in your own folders and opens it |
+| now make it bigger | it remembers your last three requests for ten minutes |
 | scroll down · பின்னாடி போ · नीचे जाओ · undo · volume up · type it again | done at once, without asking a model |
 
 What F9 writes for you is in English, unless you name another language. An app it can't find on your computer is looked up
@@ -113,6 +124,10 @@ Everything below goes to Sarvam, and only while Bolo handles something you asked
 - **Pictures of the window in front**, when an F9 request needs Bolo to see it. One request can take several. With each go
   the window's title, the names of its buttons and fields, what is written in those fields, and the steps done so far.
   Other programs' windows lying on top are blacked out. Other windows of the same program are not.
+- **The title of the window in front**, with each F9 request that needs a model. The titles of your other open windows go only
+  when a task needs another window. Password managers, terminals and windows that call themselves private are left out.
+- **Your last three requests and how they ended**, for ten minutes, so that "make it bigger" makes sense. They are only in
+  memory.
 - **The names in `names.txt`**, so they are spelled right. The phone numbers and email addresses in it stay on your computer,
   except in the WhatsApp or Gmail link that opens in your browser. One that you say aloud, or that is visible in a picture,
   does go to Sarvam.
@@ -129,7 +144,10 @@ window is gone when you clear it or quit.
 - WhatsApp messages, emails and calendar events are filled in. **You** press send or save.
 - Before a click that could send, delete, pay, sign in, accept or install something, it asks you, and shows the name that
   Windows reports for that button. It also asks before it clicks a button without a name, opens a file in File Explorer, or
-  goes to a web address.
+  goes to a web address. The same goes for moving or pasting files, and for keys that may close, send or delete something.
+- It asks before it opens a web address or one of your files that you didn't name yourself, because a page could have asked
+  for it. It also asks before it types several lines anywhere but in Notepad, WordPad, Word or a spreadsheet.
+- After every 15 looks at the screen it tells you what the task has cost so far, and asks whether to go on.
 - Before it presses Enter, it shows you the text and asks. It doesn't ask in search boxes, or on the page in Notepad, WordPad
   and Word, where Enter only starts a new line.
 - It never types in password fields. F9 doesn't look at or work in the terminals, system tools and password

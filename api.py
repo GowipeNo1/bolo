@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
-from sarvamai import SarvamAI
+from sarvamai import SarvamAI, TooManyRequestsError
 
 from instant import same_letters
 
@@ -24,6 +24,7 @@ PER_MILLION = {PLANNER: (10, 0.25, 25), EYES: (13.5, 2.5, 45)}  # tokens in, tok
 VOICES = {"bn-IN", "en-IN", "gu-IN", "hi-IN", "kn-IN", "ml-IN", "mr-IN", "od-IN", "pa-IN", "ta-IN", "te-IN"}
 
 READ_SECONDS = 120  # the longest to wait for a paper
+BUSY_PAUSES = (2, 4, 8)  # seconds to wait when Sarvam says there were too many requests
 MOST_SPOKEN = 500  # letters of an answer that are said aloud
 
 client = None
@@ -122,9 +123,16 @@ def dictate(wav, words, english=False):
 
 
 def chat(model, system, user, **options):
-    response = client.chat.completions_v2(
-        model=model, temperature=0, messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-        **options)
+    for pause in (*BUSY_PAUSES, None):
+        try:
+            response = client.chat.completions_v2(
+                model=model, temperature=0, messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                **options)
+            break
+        except TooManyRequestsError:  # a long task makes many requests, and shouldn't end because of one
+            if pause is None:
+                raise
+            time.sleep(pause)
     if usage := response.usage:
         cached = (usage.prompt_tokens_details and usage.prompt_tokens_details.cached_tokens) or 0
         fresh_price, cached_price, reply_price = PER_MILLION[model]

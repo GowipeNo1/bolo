@@ -169,6 +169,18 @@ def written():
         return ""
 
 
+def select(text):
+    """Select these words in the text that has the keyboard. False when they aren't there, or the app doesn't let Bolo."""
+    try:
+        pattern = _text_pattern()
+        found = pattern and (pattern.DocumentRange.FindText(text, False, False) or pattern.DocumentRange.FindText(text, False, True))
+        if found:
+            found.Select()
+        return bool(found)
+    except FAILURES:
+        return False
+
+
 def selected(limit=4000):
     """The text that typing would replace, or "" when nothing is selected or the app doesn't say.
 

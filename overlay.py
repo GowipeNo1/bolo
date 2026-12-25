@@ -18,6 +18,7 @@ level = 0.0  # how loud the user is speaking, 0 to 1
 closed = threading.Event()  # the user closed Bolo's window
 
 _messages = queue.SimpleQueue()
+_rings = queue.SimpleQueue()
 _window = None
 
 
@@ -30,6 +31,11 @@ def show(text, state="done"):
 def update(text, state):
     """The same, for a message that changes every second: it isn't printed."""
     _messages.put((text, state))
+
+
+def point(left, top, right, bottom):
+    """Draw a ring around a place on the screen, until something new happens."""
+    _rings.put((left, top, right, bottom))
 
 
 @contextlib.contextmanager
@@ -67,13 +73,14 @@ def _run(ready, ask):
     global _window
     import tkinter as tk
 
-    from island import Island
+    from island import Island, Ring
     in_front = user32.GetForegroundWindow()
     root, own = tk.Tk(), None
     scale = root.winfo_fpixels("1i") / 96
     island = Island(root, scale, lambda: own is not None and own.is_minimized(),
                     lambda: own is not None and user32.GetForegroundWindow() == own.handle, lambda: own and own.reopen())
     _window = island.handle
+    ring = Ring(root, scale)
     if user32.GetForegroundWindow() != in_front:
         user32.SetForegroundWindow(in_front)  # a new window takes the keyboard once; give it back
     if ask:
@@ -91,6 +98,9 @@ def _run(ready, ask):
                 own.add(*latest)
         if latest:
             island.present(*latest)
+        ring.tick(over=bool(latest) and latest[1] in BUSY)
+        while not _rings.empty():
+            ring.around(*_rings.get())
         now["moving"] = island.tick(min(seconds, 0.1), level)
         now["own"] += seconds
         if own and now["own"] > 0.03:

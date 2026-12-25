@@ -13,19 +13,15 @@ MAX_IMAGE_WIDTH = 1280
 TYPE_PAUSE = 0.015  # Freefall found that faster typing loses characters in Windows 11 Notepad
 VK_ESCAPE = 0x1B
 MODIFIERS = (0x11, 0x12, 0x5B, 0x5C)  # Ctrl, Alt and the Windows keys
-TAKE_OVER = (0x12, 0x5B, 0x5C)  # Bolo never presses these in a window, so it is the user switching away
+TAKE_OVER = (0x12, 0x5B, 0x5C)  # Alt and the Windows keys: the user is switching away
 KEYS = {
     "enter": 0x0D, "tab": 0x09, "backspace": 0x08, "space": 0x20, "up": 0x26, "down": 0x28, "left": 0x25,
     "right": 0x27, "pageup": 0x21, "pagedown": 0x22, "home": 0x24, "end": 0x23, "ctrl": 0x11, "shift": 0x10,
     "alt": 0x12, "plus": 0xBB, "minus": 0xBD, "mute": 0xAD, "volumedown": 0xAE, "volumeup": 0xAF, "playpause": 0xB3,
-    **{letter: ord(letter.upper()) for letter in "acflnrtvz"},
+    "delete": 0x2E, "insert": 0x2D, "escape": VK_ESCAPE, **{f"f{n}": 0x6F + n for n in range(1, 13)},
+    **{sign: ord(sign.upper()) for sign in "abcdefghijklmnopqrstuvwxyz0123456789"},
 }
-EXTENDED = {"up", "down", "left", "right", "pageup", "pagedown", "home", "end"}  # else Windows reads them as numpad keys
-# Everything the screen agent may press. Closing, quitting and Ctrl+Enter (send) are left out on purpose.
-AGENT_KEYS = {
-    "enter", "tab", "backspace", "space", "up", "down", "left", "right", "pageup", "pagedown", "home", "end",
-    "ctrl+a", "ctrl+f", "ctrl+l", "ctrl+n", "ctrl+t", "ctrl+z",
-}
+EXTENDED = {"up", "down", "left", "right", "pageup", "pagedown", "home", "end", "delete", "insert"}  # else they are numpad keys
 
 POINTER_SLACK = 12  # pixels; more than this means the user took the mouse
 QUESTION = "Bolo"  # title of the yes/no box
@@ -34,6 +30,7 @@ TOO_QUICK = 0.5  # seconds; nobody reads the question this fast, so it was a key
 
 stop = threading.Event()  # set when the user presses Esc, or takes over while Bolo works in a window
 _mouse_lock, _mouse_home = threading.Lock(), None  # where Bolo left the mouse; None while it isn't using it
+_own_keys, _watched = threading.Event(), threading.Semaphore(0)  # Bolo itself is pressing Esc or Alt; the watcher has looked
 
 user32, gdi32, dwmapi = (ctypes.WinDLL(name) for name in ("user32", "gdi32", "dwmapi"))
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -51,7 +48,7 @@ def declare(library, **functions):
 declare(
     user32, SetProcessDpiAwarenessContext=(INT, HANDLE), GetForegroundWindow=(HWND,), SetForegroundWindow=(INT, HWND),
     GetWindowTextW=(INT, HWND, wintypes.LPWSTR, INT), GetWindowThreadProcessId=(DWORD, HWND, HANDLE),
-    GetWindow=(HWND, HWND, UINT), GetAncestor=(HWND, HWND, UINT), WindowFromPoint=(HWND, wintypes.POINT),
+    GetWindow=(HWND, HWND, UINT), ShowWindow=(INT, HWND, INT), GetAncestor=(HWND, HWND, UINT), WindowFromPoint=(HWND, wintypes.POINT),
     GetClassNameW=(INT, HWND, wintypes.LPWSTR, INT), FindWindowW=(HWND, TEXT, TEXT),
     PostMessageW=(INT, HWND, UINT, ctypes.c_size_t, ctypes.c_ssize_t),
     IsWindowVisible=(INT, HWND), IsIconic=(INT, HWND), GetWindowTextLengthW=(INT, HWND), GetWindowLongW=(wintypes.LONG, HWND, INT), SetWindowLongW=(wintypes.LONG, HWND, INT, wintypes.LONG),
@@ -111,6 +108,10 @@ def watch_for_stop(talk_keys=()):
         while True:
             took_over = pressed((*TAKE_OVER, *talk_keys))  # asked every time, so an old press isn't reported later
             escape = pressed((VK_ESCAPE,))
+            if _own_keys.is_set():
+                _watched.release()
+                time.sleep(0.005)
+                continue
             if escape or took_over and _mouse_home is not None or mouse_taken():
                 stop.set()
             if escape and (question := user32.FindWindowW("#32770", QUESTION)):
@@ -196,16 +197,42 @@ def front():
     return window, window_title(window)
 
 
+def usable(window):
+    """A window the user has open, also a minimized one. Not Bolo's own, the desktop, or one Windows keeps off screen."""
+    hidden = DWORD()
+    dwmapi.DwmGetWindowAttribute(window, 14, ctypes.byref(hidden), 4)
+    return bool(user32.IsWindowVisible(window) and not hidden.value and not user32.GetWindowLongW(window, -20) & 0x80
+                and process_id(window) != os.getpid() and user32.GetWindowTextLengthW(window) and window_class(window) not in DESKTOP)
+
+
 def behind(window):
     """The next window under this one that the user can work in, or None."""
-    under, hidden = window, DWORD()
-    while under := user32.GetWindow(under, 2):
-        dwmapi.DwmGetWindowAttribute(under, 14, ctypes.byref(hidden), 4)  # open according to Windows, but not on screen
-        if (user32.IsWindowVisible(under) and not user32.IsIconic(under) and not hidden.value
-                and not user32.GetWindowLongW(under, -20) & 0x80 and process_id(under) != os.getpid()
-                and user32.GetWindowTextLengthW(under) and window_class(under) not in DESKTOP):
-            return under
+    while window := user32.GetWindow(window, 2):
+        if usable(window) and not user32.IsIconic(window):
+            return window
     return None
+
+
+def others(window):
+    """The user's other open windows, the last used ones first."""
+    found, other = [], user32.GetWindow(window, 0)  # 0: the topmost one
+    while other:
+        if other != window and usable(other):
+            found.append(other)
+        other = user32.GetWindow(other, 2)
+    return found
+
+
+def bring(window):
+    """Put an open window in front. False when Windows doesn't let that happen."""
+    if user32.IsIconic(window):
+        user32.ShowWindow(window, 9)  # 9: restore
+    send([mouse(1)])  # a mouse move of nothing, because Windows lets only the last one to give input do this
+    user32.SetForegroundWindow(window)
+    end = time.monotonic() + 2
+    while user32.GetForegroundWindow() != window and time.monotonic() < end:
+        time.sleep(0.05)
+    return user32.GetForegroundWindow() == window
 
 
 def wait_for_new(before, most=5.0, settle=1.5):
@@ -217,12 +244,15 @@ def wait_for_new(before, most=5.0, settle=1.5):
     return not same
 
 
-def type_text(text, window, between=lambda: None):
-    """Type into `window`. Returns None, or what went wrong. Never presses Enter, so nothing gets sent by accident.
+def type_text(text, window, between=lambda: None, line=None, cell=None):
+    """Type into `window`. Returns None, or what went wrong.
 
-    `between` runs before every letter.
+    Line breaks and tabs become spaces, so nothing gets sent by accident, unless `line` and `cell` say which keys to press
+    for them. `between` runs before every letter.
     """
-    for character in re.sub(r"[\s\x00-\x1f\x7f]+", " ", text):
+    text = re.sub(r"[^\S\n\t]+|[\x00-\x08\x0b-\x1f\x7f]+", " ", text)
+    keys = {"\n": line, "\t": cell}
+    for character in text if line else re.sub(r"\s+", " ", text):
         between()
         while any(map(is_held, MODIFIERS)) and not stop.is_set():  # letters would act as shortcuts
             time.sleep(0.01)
@@ -230,6 +260,10 @@ def type_text(text, window, between=lambda: None):
             return "Stopped typing."
         if user32.GetForegroundWindow() != window:
             return "You switched windows, so I stopped typing."
+        if character in keys:
+            press(keys[character] or "space")
+            time.sleep(TYPE_PAUSE)
+            continue
         units = character.encode("utf-16-le")
         codes = [int.from_bytes(units[i:i + 2], "little") for i in range(0, len(units), 2)]
         # 0x4: unicode key down, 0x6: up
@@ -239,27 +273,66 @@ def type_text(text, window, between=lambda: None):
     return None
 
 
+def event(name, up):
+    """One key going down (0) or up (2)."""
+    return Input(1, InputUnion(key=KeyInput(KEYS[name], 0, up | (name in EXTENDED), 0, 0)))
+
+
 def press(combo):
     names = combo.split("+")
-
-    def event(name, up):
-        return Input(1, InputUnion(key=KeyInput(KEYS[name], 0, up | (name in EXTENDED), 0, 0)))
-
-    return send([event(name, 0) for name in names] + [event(name, 2) for name in reversed(names)])
+    events = [event(name, 0) for name in names] + [event(name, 2) for name in reversed(names)]
+    if not {"alt", "escape"}.intersection(names):
+        return send(events)
+    _own_keys.set()  # otherwise the watcher would take it for the user
+    try:
+        while _watched.acquire(blocking=False):
+            pass
+        sent = send(events)
+        for _ in range(3):
+            _watched.acquire(timeout=0.2)
+        return sent
+    finally:
+        _own_keys.clear()
 
 
 def mouse(flags, data=0):
     return Input(0, InputUnion(mouse=MouseInput(0, 0, data & 0xFFFFFFFF, flags, 0, 0)))
 
 
-def click(x, y, times=1):
+def click(x, y, times=1, right=False, add=False):
     """False when the user moved the mouse at that moment, because the click would land somewhere else."""
     move_mouse(x, y)
     time.sleep(0.05)  # lets the app notice the pointer
     if mouse_taken():
         return False
     move_mouse(x, y)  # undoes a small nudge
-    return send([mouse(0x2), mouse(0x4)] * times)
+    events = [mouse(0x8), mouse(0x10)] if right else [mouse(0x2), mouse(0x4)] * times
+    return send([event("ctrl", 0), *events, event("ctrl", 2)] if add else events)
+
+
+def drag(points):
+    """Press the mouse at the first point, move along the others and let go. False when the user took over meanwhile."""
+    move_mouse(*points[0])
+    time.sleep(0.05)
+    if mouse_taken() or not send([mouse(0x2)]):
+        return False
+    try:
+        for (x, y), (to_x, to_y) in zip(points, points[1:]):
+            steps = max(4, min(40, int(math.hypot(to_x - x, to_y - y) / 12)))
+            for step in range(1, steps + 1):
+                if stop.is_set() or mouse_taken():
+                    press("escape")  # so that what was dragged goes back
+                    return False
+                move_mouse(x + (to_x - x) * step // steps, y + (to_y - y) * step // steps)
+                send([mouse(1)])  # some apps only believe a move that comes as input
+                time.sleep(0.01)
+        time.sleep(0.1)
+        if stop.is_set() or mouse_taken():  # it would land where the user has moved to
+            press("escape")
+            return False
+        return True
+    finally:
+        send([mouse(0x4)])
 
 
 def scroll(x, y, notches):

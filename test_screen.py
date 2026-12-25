@@ -19,14 +19,21 @@ from pathlib import Path
 TITLE = "Bolo practice"
 
 
+def beside():
+    """Left edge of a monitor to the right of the main one, or 0. Practice windows open there, out of the user's way."""
+    import win
+    main, left, width = (win.user32.GetSystemMetrics(index) for index in (0, 76, 78))  # 76, 78: all monitors together
+    return main if left + width > main else 0
+
+
 def form(result_path):
     """A window that doesn't describe its controls, so Bolo has to go by the picture."""
     import tkinter as tk
 
-    import win  # noqa: F401  (makes this window use real pixels, like most apps)
+    left = beside() + 200  # importing win there makes this window use real pixels, like most apps
     root = tk.Tk()
     root.title(TITLE)
-    root.geometry("760x460+200+140")
+    root.geometry(f"760x460+{left}+140")
     root.attributes("-topmost", True)
     fields, state = {}, {"clicked": []}
 
@@ -172,9 +179,13 @@ class Window:
     def __enter__(self):
         wait_until_idle()
         win.program = lambda window: self.program  # the native forms belong to PowerShell, which is off limits
+        self.mouse, self.was = win.cursor(), None
         self.process = subprocess.Popen(self.command)
         for _ in range(100):
             self.handle = self.find()
+            if self.handle and not self.was:
+                self.was = win.window_rect(self.handle)[:2]
+                self.move(beside() + 200, 100)
             if self.handle and self.handle == win.user32.GetForegroundWindow():
                 time.sleep(0.8)
                 ui.controls(self.handle)  # browsers describe a page only after someone asks once
@@ -187,6 +198,9 @@ class Window:
         self.__exit__()
         sys.exit("The practice window never came to the front. Run this again.")
 
+    def move(self, left, top):
+        win.user32.SetWindowPos(self.handle, None, left, top, 0, 0, 0x15)  # without resizing it or bringing it forward
+
     @staticmethod
     def find():
         """The practice window, or None. Never one of the user's own windows."""
@@ -195,8 +209,11 @@ class Window:
             window = win.user32.GetWindow(window, 2)  # 2: the next one down
         return window
 
-    def __exit__(self, *_):
+    def __exit__(self, problem=None, *_):
+        if problem is not screen.TakenOver:
+            win.user32.SetCursorPos(*self.mouse)
         if self.program == "explorer" and self.handle:  # its windows all share one program, so only close this window
+            self.move(*self.was)  # Explorer opens the next one where the last one was
             win.user32.PostMessageW(self.handle, 0x10, 0, 0)
         subprocess.run(["taskkill", "/PID", str(self.process.pid), "/T", "/F"], capture_output=True)
         Window.ours = last_input()
@@ -238,16 +255,21 @@ def run(request="practice", answer=True, history=()):
     return *result, asked
 
 
+def user_presses(key):
+    """As from the real keyboard. Bolo ignores the Esc and Alt that it presses itself. Esc goes anywhere, so nothing stays open."""
+    (SEND if key == "escape" else only_practice)([win.event(key, 0), win.event(key, 2)])
+
+
 def answer(key, seconds):
     """Press a key once the real question has been on screen for so long. Never leaves the question open."""
     def press():
         while not (question := win.user32.FindWindowW("#32770", win.QUESTION)):
             time.sleep(0.02)
         time.sleep(seconds)
-        win.press(key)
+        user_presses(key)
         time.sleep(3)
         if win.user32.FindWindowW("#32770", win.QUESTION) == question:
-            win.press("escape")
+            user_presses("escape")
     win.confirm = CONFIRM
     win.stop.clear()
     threading.Thread(target=press, daemon=True).start()
@@ -470,10 +492,10 @@ def check_native():
         print("6. Esc stops typing. The mouse, Alt (as in Alt+Tab) and the talk keys stop everything")
         window.focus("Message")
         win.stop.clear()
-        threading.Timer(0.5, win.press, ["escape"]).start()
+        threading.Timer(0.5, user_presses, ["escape"]).start()
         assert win.type_text("a" * 200, window.handle) == "Stopped typing."
         assert 5 < len(window.state()["Message"]) < 150
-        for take_over in (lambda: win.user32.SetCursorPos(5, 5), lambda: win.press("alt"), lambda: win.press("talk")):
+        for take_over in (lambda: win.user32.SetCursorPos(beside() + 5, 5), lambda: user_presses("alt"), lambda: win.press("talk")):
             scripted("wait", "wait")
             threading.Timer(0.7, take_over).start()
             try:
@@ -485,7 +507,7 @@ def check_native():
         win.press("alt")  # closes the menu that the first Alt opened
         time.sleep(0.2)
         scripted('click <Message>\npress ctrl+a\ntype "' + "b" * 300 + '"')
-        threading.Timer(1.5, win.user32.SetCursorPos, [5, 5]).start()
+        threading.Timer(1.5, win.user32.SetCursorPos, [beside() + 5, 5]).start()
         try:
             run()
             raise AssertionError("it kept typing")
@@ -495,6 +517,92 @@ def check_native():
         print("7. The selected line is replaced and the other lines stay")
         check_one_line(window)
         assert window.state()["Notes"].splitlines() == ["First line", "Second line, please.", "Third line"], window.state()["Notes"]
+
+
+def check_hands():
+    print("7b. Right click, drag, several lines, and keys that Bolo itself presses")
+    with Window("native") as window:
+        notes = next(c for c in ui.controls(window.handle) if c.name == "Notes")
+        area = (20000, 20000, 0, 0, 1)
+        win.stop.clear()
+        # drag over the first line: from its start to far right
+        row = notes.top + 14
+        assert screen.attempt(("drag", ((notes.left + 6, row), (notes.left + 300, row))), window.handle, area) == "ok"
+        assert "First line" in ui.selected(), repr(ui.selected())
+        for combo in ("escape", "alt+left", "ctrl+end"):
+            assert screen.attempt(("press", combo), window.handle, area) == "ok", combo
+            time.sleep(0.1)
+            assert not win.stop.is_set(), f"its own {combo} stopped it"
+        with_real, win.program = win.program, lambda window: "notepad"
+        assert screen.attempt(("type", r"\nmilk\neggs"), window.handle, area) in ("ok", "checked")
+        win.program = with_real
+        assert window.state()["Notes"].splitlines()[-2:] == ["milk", "eggs"], window.state()["Notes"]
+        name = next(c for c in ui.controls(window.handle) if c.name == "Name")
+        result = screen.attempt(("right", *ui.center(name), "Name", name), window.handle, area)
+        assert result == "ok", result
+        time.sleep(0.5)
+        menu = win.user32.FindWindowW("#32768", None)  # a classic menu
+        assert menu, "no menu opened"
+        assert screen.attempt(("press", "escape"), win.user32.GetForegroundWindow(), area) == "ok" and not win.stop.is_set()
+        user_presses("escape")
+        time.sleep(0.2)
+        assert win.stop.is_set(), "the user's own Esc no longer stops Bolo"
+        win.stop.clear()
+
+        print("7c. The mouse taken away while it drags")
+        win.watch_mouse(True)
+        threading.Timer(0.3, win.user32.SetCursorPos, [beside() + 5, 5]).start()
+        assert not win.drag([(notes.left + 6, row), (notes.left + 300, row), (notes.left + 6, row + 30), (notes.left + 300, row)])
+        win.watch_mouse(False)
+        win.stop.clear()
+
+    print("7d. Going to another window and back")
+    with Window("native") as one:
+        listed = win.others(one.handle)
+        assert one.handle not in listed and all(win.window_title(other) for other in listed)
+        two = subprocess.Popen([sys.executable, "-B", __file__, "--form", str(one.folder / "two.json")])
+        try:
+            for _ in range(80):
+                time.sleep(0.1)
+                if (other := win.user32.GetForegroundWindow()) != one.handle and win.window_title(other) == TITLE:
+                    break
+            assert one.handle in win.others(other) and win.bring(one.handle) and win.user32.GetForegroundWindow() == one.handle
+            win.user32.ShowWindow(one.handle, 6)  # minimized
+            time.sleep(0.4)
+            assert one.handle in win.others(win.user32.GetForegroundWindow()) and win.bring(one.handle), "a minimized window comes back too"
+        finally:
+            two.kill()
+
+
+def check_ring():
+    print("1c. The ring around something: seen, clicked through, and gone when Bolo goes on")
+    import tkinter
+
+    import island
+    in_front = win.user32.GetForegroundWindow()
+    root = tkinter.Tk()
+    root.withdraw()
+    ring = island.Ring(root, 1.5)
+    ring.around(400, 300, 520, 340)
+    root.update()
+    handle = win.user32.GetAncestor(ring.top.winfo_id(), 2)
+    middle, edge = ctypes.wintypes.POINT(460, 320), ctypes.wintypes.POINT(390, 320)
+    assert win.user32.IsWindowVisible(handle) and win.window_rect(handle)[0] < 400
+    for point in (middle, edge):
+        assert win.user32.GetAncestor(win.user32.WindowFromPoint(point), 2) != handle, "clicks don't pass through"
+    ring.tick()
+    assert win.user32.IsWindowVisible(handle)
+    ring.tick(over=True)
+    root.update()
+    assert not win.user32.IsWindowVisible(handle)
+    ring.around(400, 300, 520, 340)
+    ring.until = 1
+    ring.tick()
+    root.update()
+    assert not win.user32.IsWindowVisible(handle), "it goes away by itself"
+    root.destroy()
+    if win.user32.GetForegroundWindow() != in_front:
+        win.user32.SetForegroundWindow(in_front)
 
 
 def check_cover():
@@ -654,8 +762,10 @@ if __name__ == "__main__":
         CONFIRM, SEND, win.send = win.confirm, win.send, only_practice
         win.KEYS |= {"escape": win.VK_ESCAPE, "y": 0x59, "talk": 0x87}  # F24 plays the talk key, so a running Bolo doesn't hear it
         win.watch_for_stop((*bolo.LABELS, win.KEYS["talk"]))
-        checks = [check_first_start, check_window, check_island, check_minimized, check_native, check_cover, check_browser, check_address, check_files]
+        checks = [check_first_start, check_window, check_island, check_minimized, check_ring, check_native, check_hands, check_cover, check_browser, check_address, check_files]
         chosen = [check for check in checks if check.__name__ in sys.argv]
+        if unknown := set(sys.argv[1:]) - {"--live"} - {check.__name__ for check in checks}:
+            sys.exit(f"There is no {', '.join(unknown)}.")
         for check in [check_live] if "--live" in sys.argv else chosen or checks:
             for _ in range(3):
                 try:
