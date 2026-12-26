@@ -133,7 +133,7 @@ Everything below goes to Sarvam, and only while Bolo handles something you asked
 - **The names in `names.txt`**, so they are spelled right. The phone numbers and email addresses in it stay on your computer,
   except in the WhatsApp or Gmail link that opens in your browser. One that you say aloud, or that is visible in a picture,
   does go to Sarvam.
-- **Bolo's answers**, if you turned on spoken answers.
+- **Bolo's answers**, to be said aloud, unless you untick **Talk back to me**.
 - **A paper you ask it to explain**, after it showed you the price and you said yes. The file's name stays on your computer.
 
 Searches and links open in your browser, so those sites see them as usual.
