@@ -22,6 +22,7 @@ import api
 import apps
 import bolo
 import instant
+import keys
 import overlay
 import paper
 import recorder
@@ -429,10 +430,10 @@ def test_what_needs_a_yes():
     front["selected"] = "short"
     assert not asks('type "x"')
     # any other key works too; what may close, send or delete asks first
-    for keys in ("ctrl+c", "ctrl+v", "ctrl+s", "ctrl+shift+end", "shift+down", "f2", "escape", "alt+left", "ctrl+shift+n", "ctrl+b", "ctrl+plus"):
-        assert not asks("press " + keys), keys
-    for keys in ("ctrl+w", "alt+f4", "ctrl+enter", "ctrl+d", "shift+delete", "alt+s", "a", "ctrl+shift+w", "ctrl+alt+delete", "ctrl+f4", "ctrl+q"):
-        assert asks("press " + keys) == f"press {keys}", keys
+    for combo in ("ctrl+c", "ctrl+v", "ctrl+s", "ctrl+shift+end", "shift+down", "f2", "escape", "alt+left", "ctrl+shift+n", "ctrl+b", "ctrl+plus"):
+        assert not asks("press " + combo), combo
+    for combo in ("ctrl+w", "alt+f4", "ctrl+enter", "ctrl+d", "shift+delete", "alt+s", "a", "ctrl+shift+w", "ctrl+alt+delete", "ctrl+f4", "ctrl+q"):
+        assert asks("press " + combo) == f"press {combo}", combo
     file = thing("holiday.txt", "list item")
     front["focused"] = FIELD
     assert not asks("press delete")
@@ -990,6 +991,48 @@ def pretend_microphone(keys, loud=lambda now: 0.5):
     recorder.show = overlay.update = lambda text, state="done": shown.append(text)
     win.is_held = lambda vk: vk in keys(clock[0])
     return shown, pieces, running
+
+
+def test_choosing_the_keys():
+    before = {name: os.environ.pop(name, None) for name in keys.SETTINGS.values()}
+    shown, claimed, held, used = [], [], set(), []
+    bolo.show = lambda text, state="done": shown.append(text)
+
+    def choose(action, name):
+        os.environ.update(keys.choose(action, name))
+        return [keys.name(action) for action in (keys.TYPE, keys.ENGLISH, keys.DO)]
+
+    assert [keys.name(action) for action in keys.SETTINGS] == ["Right Ctrl", "F8", "F9"], "as long as nobody chooses"
+    assert choose(keys.DO, "F7") == ["Right Ctrl", "F8", "F7"]
+    assert choose(keys.ENGLISH, "F7") == ["Right Ctrl", "F7", "F8"], "a key that is taken swaps places"
+    assert choose(keys.TYPE, "Insert") == ["Insert", "F7", "F8"]
+    assert screen.is_key("f9") and not screen.is_key("f7") and not screen.is_key("ctrl+f8") and not screen.is_key("insert"), "Bolo never presses its own keys"
+
+    win.user32 = Reply(RegisterHotKey=lambda window, name, flags, vk: claimed.append(vk) or vk != 0x76,
+                       UnregisterHotKey=lambda window, vk: claimed.remove(vk), GetForegroundWindow=lambda: 7)
+    bolo.claimed = set()
+    bolo.claim_keys(), bolo.claim_keys()
+    assert sorted(claimed) == [0x2D, 0x76, 0x77] and len(shown) == 1 and "F7" in shown[0], "it says once which key another program has"
+    choose(keys.TYPE, "Right Ctrl"), choose(keys.DO, "F9")
+    claimed.remove(0x76)  # it never got that one
+    win.user32.RegisterHotKey = lambda window, name, flags, vk: claimed.append(vk) or True
+    bolo.claim_keys()
+    assert sorted(claimed) == [0x78], "the other apps get their keys back, and Right Ctrl stays free for shortcuts"
+
+    choose(keys.DO, "F8")
+    win.is_held, bolo.hush = held.__contains__, lambda: None
+    recorder.record = lambda vk, label, name, *_: used.append((vk, label, name)) or held.clear() or recording()
+    held.add(0x77)
+    assert bolo.listen() and used == [(0x77, bolo.LABELS[keys.DO], "F8")] and bolo.recorded.pop()[:2] == (keys.DO, 7), "F8 now does what F9 did"
+    held.add(0x78)
+    assert not bolo.listen() and len(used) == 1, "and F9 is just a key again"
+    assert "F4" not in keys.CHOICES, "Alt+F4 closes windows, for the user and for Bolo"
+    os.environ[keys.SETTINGS[keys.DO]] = "Banana"
+    assert keys.name(keys.DO) == "F9", "a wrong setting changes nothing"
+    for name, value in before.items():
+        os.environ.pop(name, None)
+        if value is not None:
+            os.environ[name] = value
 
 
 def test_recording():
@@ -1640,7 +1683,7 @@ if __name__ == "__main__":
 
     win.send = win.move_mouse = win.confirm = os.startfile = apps.webbrowser.open = locked
     ui._text_pattern = ui.focused = lambda: None  # and must not read the field that the user is in
-    modules = (about, api, apps, bolo, instant, os, overlay, paper, recorder, screen, ui, win)
+    modules = (about, api, apps, bolo, instant, keys, os, overlay, paper, recorder, screen, ui, win)
     real = {(module, name): getattr(module, name) for module in modules for name in dir(module) if name != "__file__"}
     for name, test in list(globals().items()):
         if name.startswith("test_"):

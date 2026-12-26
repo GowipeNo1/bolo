@@ -17,6 +17,7 @@ from tkinter import filedialog
 import about
 import api
 import apps
+import keys
 import paper
 import recorder
 import win
@@ -28,8 +29,8 @@ LETTERS = "அஆஇஎகசதமழறअआइकगतमशहఅఆఇక
 COUNT, LEVELS = 170, 12  # letters on the globe, shades from its far side to its near side
 NAMES = {"ready": "Ready", "listening": "Listening", "thinking": "Thinking", "working": "Working", "done": "Done",
          "say": "Bolo says", "problem": "Not done"}
-HOLD = "Hold F9 and say what you want,\nor type it below."
-KEYS = (("Right Ctrl", "Write what I say"), ("F8", "Write it in English"), ("F9", "Do what I ask"))
+HOLD = "Hold {} and say what you want,\nor type it below."
+KEYS = {keys.TYPE: "Write what I say", keys.ENGLISH: "Write it in English", keys.DO: "Do what I ask"}
 TRY = ("YouTube-ல A R Rahman songs search பண்ணு", "Boss को mail करो, कल मैं leave पर हूँ")
 RESULT_SECONDS = 8  # how long a result stays before the globe is ready again
 MOST_LINES = 400  # of transcript
@@ -44,6 +45,10 @@ def blend(front, back, share):
     """`share` of the first colour over the second."""
     pairs = zip(bytes.fromhex(front[1:]), bytes.fromhex(back[1:]))
     return "#" + "".join(f"{round(a * share + b * (1 - share)):02x}" for a, b in pairs)
+
+
+def hint():
+    return HOLD.format(keys.name(keys.DO))
 
 
 def globe():
@@ -153,10 +158,12 @@ class Window:
         side.grid(row=0, column=0, sticky="ns", padx=(self.px(28), 0), pady=self.px(24))
         self.label(side, "Bolo", 26, weight="bold").pack(anchor="w")
         self.label(side, "Speak the way you talk.", 11, FAINT).pack(anchor="w", pady=(0, self.px(22)))
-        for key, does in KEYS:
+        self.caps = {}  # the picture of each key
+        for action, does in KEYS.items():
             row = tk.Frame(side, bg=BACK)
             row.pack(anchor="w", pady=self.px(5))
-            tk.Label(row, text=key, bg=LINE, fg=INK, font=("Segoe UI Semibold", 10), width=9, pady=self.px(5)).pack(side="left")
+            self.caps[action] = tk.Label(row, text=keys.name(action), bg=LINE, fg=INK, font=("Segoe UI Semibold", 10), width=10, pady=self.px(5))
+            self.caps[action].pack(side="left")
             self.label(row, does, 11).pack(side="left", padx=(self.px(12), 0))
         self.label(side, "Hold the key, talk, let go. Or tap it twice,\nand once more to finish. Esc stops everything.", 10, FAINT).pack(anchor="w", pady=(self.px(10), 0))
         self.label(side, "Things to say", 11, weight="bold").pack(anchor="w", pady=(self.px(24), self.px(4)))
@@ -184,14 +191,27 @@ class Window:
         self.mics.config(width=30, anchor="w")
         self.mics["menu"].config(postcommand=self.list_microphones)
         self.mics.pack(anchor="w")
-        self.button(side, "Try it", self.try_microphone).pack(anchor="w", pady=(self.px(8), self.px(18)))
+        self.button(side, "Try it", self.try_microphone).pack(anchor="w", pady=(self.px(8), self.px(14)))
+        self.label(side, "Keys", 11, weight="bold").pack(anchor="w")
+        self.keys = {action: tk.StringVar(self.top, keys.name(action)) for action in KEYS}
+        for action, does in KEYS.items():
+            row = tk.Frame(side, bg=BACK)
+            row.pack(fill="x", pady=(self.px(4), 0))
+            self.label(row, does, 10).pack(side="left")
+            pick = self.choices(row, self.keys[action], keys.CHOICES, lambda name, action=action: self.choose_key(action, name))
+            pick.config(width=10, anchor="w")
+            pick.pack(side="right")
+        tk.Frame(side, bg=BACK, height=self.px(12)).pack()
         self.aloud = tk.BooleanVar(self.top, os.environ.get("BOLO_VOICE", "").lower() != "off")
         self.tick_box(side, "Talk back to me", self.aloud, self.switch_voice)
         self.at_start = tk.BooleanVar(self.top)
         self.tick_box(side, "Start with Windows", self.at_start, self.switch_start)
-        for text, command in (("Names and contacts", self.edit_names), ("Sarvam key", self.ask_key), ("Report a problem", self.report)):
-            self.button(side, text, command).pack(anchor="w", pady=(self.px(10), 0))
-        self.button(side, "Back", self.close_settings).pack(side="bottom", anchor="w")
+        row, bottom = tk.Frame(side, bg=BACK), tk.Frame(side, bg=BACK)
+        row.pack(anchor="w", pady=(self.px(10), 0))
+        bottom.pack(side="bottom", anchor="w")
+        for place, text, command in ((row, "Names and contacts", self.edit_names), (row, "Sarvam key", self.ask_key),
+                                     (bottom, "Back", self.close_settings), (bottom, "Report a problem", self.report)):
+            self.button(place, text, command).pack(side="left", padx=(0, self.px(8)))
         self.label(side, f"Bolo {about.VERSION}", 10, FAINT).pack(side="bottom", anchor="w", pady=self.px(10))
 
     def open_settings(self):
@@ -220,6 +240,14 @@ class Window:
         self.mic.set(name or WINDOWS_MIC)
         self.save("BOLO_MIC", name)
         self.try_microphone()
+
+    def choose_key(self, action, name):
+        """The main loop notices it by itself. After a swap, two keys are new."""
+        for setting, key in keys.choose(action, name).items():
+            self.save(setting, key)
+        for each in KEYS:
+            self.keys[each].set(keys.name(each))
+            self.caps[each].config(text=keys.name(each))
 
     def try_microphone(self):
         if self.state not in ("listening", "thinking", "working"):
@@ -250,7 +278,7 @@ class Window:
                        for i, point in enumerate(globe())]
         self.word = self.label(middle, "Ready", 22, weight="bold")
         self.word.pack()
-        self.detail = tk.Label(middle, text=HOLD, bg=BACK, fg=FAINT, font=("Nirmala UI", 11), height=4, anchor="n",
+        self.detail = tk.Label(middle, text=hint(), bg=BACK, fg=FAINT, font=("Nirmala UI", 11), height=4, anchor="n",
                                wraplength=self.px(360))
         self.detail.pack(pady=(self.px(4), 0))
         self.stopper = self.button(middle, "Stop", stop)
@@ -398,7 +426,7 @@ class Window:
             (self.key or self.line).focus_set()  # what is said lands here, not on a button
         self.state, self.since = state, time.monotonic()
         self.word.config(text=NAMES[state], fg=INK if state == "ready" else blend(DOTS[state], INK, 0.75))
-        self.detail.config(text=HOLD if state == "ready" else "" if text.rstrip("…") == NAMES[state] else text if len(text) < 150 else text[:150] + "…")
+        self.detail.config(text=hint() if state == "ready" else "" if text.rstrip("…") == NAMES[state] else text if len(text) < 150 else text[:150] + "…")
         kind = "asked" if text.startswith("“") else "step" if state == "working" else state
         if kind not in ("listening", "thinking", "ready"):
             self.text.config(state="normal")

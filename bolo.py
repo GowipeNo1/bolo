@@ -6,6 +6,7 @@ Hold F9 and speak         -> it does what you asked: write, search, open, messag
                              It sends Sarvam a picture of that window only when it needs to see it.
 Tap a key twice instead    -> it keeps listening without the key, until you tap it once more.
 Esc stops it. Closing Bolo's window leaves its island at the top of the screen. Quit ends Bolo, and so does Ctrl+C in a terminal.
+The user can choose other keys in Settings.
 """
 import ast
 import operator
@@ -26,6 +27,7 @@ import about
 import api
 import apps
 import instant
+import keys
 import overlay
 import paper
 import recorder
@@ -36,9 +38,8 @@ from instant import pattern
 from overlay import show
 from recorder import mci, winmm
 
-VK_TYPE, VK_ENGLISH, VK_DO = 0xA3, 0x77, 0x78  # Right Ctrl, F8, F9
+VK_TYPE, VK_ENGLISH, VK_DO = keys.TYPE, keys.ENGLISH, keys.DO
 GAP = "[...]"  # in the text, for a piece of a long recording that got lost
-KEYS = {VK_TYPE: "Right Ctrl", VK_ENGLISH: "F8", VK_DO: "F9"}
 SILENCE = 40  # out of 32767; a quiet microphone is louder than this, a muted one is not
 LABELS = {VK_TYPE: "Listening…", VK_ENGLISH: "Listening, for English…", VK_DO: "What should I do?"}
 SCRIPTS = {"TAMIL": "ta-IN", "DEVANAGARI": "hi-IN", "TELUGU": "te-IN", "KANNADA": "kn-IN", "MALAYALAM": "ml-IN",
@@ -175,6 +176,7 @@ last_text = ""  # kept in memory only, for "type it again"
 reply = None  # what is said after the last request, when that isn't what the screen shows; "" is nothing
 endings = cycle(DONE)
 recorded = deque()  # (key, window, sound, pieces on their way, typed text or paper) of requests that are not handled yet
+claimed = set()  # the talk keys that no other program gets now
 earlier = deque(maxlen=3)  # (when, request, outcome) of the last requests, in memory only
 
 
@@ -201,17 +203,17 @@ def in_password_field(vk):
 
 def listen():
     """While a talk key is down, or hands-free after two taps, record. True when that gave something to handle."""
-    vk = next(filter(win.is_held, LABELS), None)
+    vk = next((action for action in LABELS if win.is_held(keys.code(action))), None)
     if vk is None:
         return False
-    window = win.user32.GetForegroundWindow()
+    key, window = keys.code(vk), win.user32.GetForegroundWindow()
     hush()
     try:
-        wav = recorder.record(vk, LABELS[vk], KEYS[vk], lambda: not in_password_field(vk),
+        wav = recorder.record(key, LABELS[vk], keys.name(vk), lambda: not in_password_field(vk),
                               lambda piece: api.measure(piece)[1] >= SILENCE and understand(vk, piece))
     except OSError as error:  # no microphone; a request in progress goes on
         show(api.explain(error), "problem")
-        while win.is_held(vk):
+        while win.is_held(key):
             time.sleep(0.01)
         return False
     if wav is None:
@@ -428,9 +430,9 @@ def write(text, window):
     if field and field.password:
         return "problem", "That's a password field, so type it yourself."
     if not ui.takes_text(field):
-        return "problem", "Click where the text should go, then hold F9 and say “type it again”."
+        return "problem", f"Click where the text should go, then hold {keys.name(VK_DO)} and say “type it again”."
     problem = win.type_text(text + " ", window, keep_listening)
-    return ("problem", f"{problem} Hold F9 and say “type it again” to put it here.") if problem else ("done", text)
+    return ("problem", f"{problem} Hold {keys.name(VK_DO)} and say “type it again” to put it here.") if problem else ("done", text)
 
 
 def rewrite(request, window):
@@ -553,7 +555,7 @@ def carry_out(request, window):
         if kind == "url" and not may_visit(values[0], request):
             return "problem", "Okay, I didn't open it."
         if kind in ("type", "again") and not opened and (screen.off_limits(window) or screen.runs_commands(ui.focused())):
-            return "problem", "That is a terminal or a protected app. Dictate there yourself with Right Ctrl."
+            return "problem", f"That is a terminal or a protected app. Dictate there yourself with {keys.name(VK_TYPE)}."
         if kind == "url":
             url, browser, *note = values
             text, opened = apps.open_url(url, browser) or (note[0] if note else text), True
@@ -640,7 +642,7 @@ def handle(vk, window, wav):
     if not request:
         state, text = "problem", "I heard nothing."
     show(text, state)
-    about.log.info("%s: %s, %.1f s", KEYS[vk], state, time.monotonic() - start)
+    about.log.info("%s: %s, %.1f s", keys.name(vk), state, time.monotonic() - start)
     print(f"  {time.monotonic() - start:.1f}s, about ₹{api.spent - before:.2f}")
     if vk == VK_DO and request:
         talk(text if reply is None else reply, language)
@@ -678,6 +680,21 @@ def finish():
     os._exit(0)  # the windows' thread would crash in a normal exit
 
 
+def claim_keys():
+    """Keep the talk keys from also reaching the app in front, and give back those the user no longer uses. Windows wants
+    this from the same thread every time. Right Ctrl stays free, because other apps need it for shortcuts."""
+    global claimed
+    wanted = {keys.code(action): keys.name(action) for action in LABELS if keys.name(action) != "Right Ctrl"}
+    if claimed == wanted.keys():
+        return
+    for vk in claimed - wanted.keys():
+        win.user32.UnregisterHotKey(None, vk)
+    for vk in wanted.keys() - claimed:
+        if not win.user32.RegisterHotKey(None, vk, 0x4000, vk):
+            show(f"Another program also uses {wanted[vk]}, so both will react to it. You can choose another key in Settings.", "problem")
+    claimed = set(wanted)
+
+
 def main():
     in_terminal = bool(sys.stdout)
     if in_terminal:
@@ -701,14 +718,13 @@ def main():
     elif not in_terminal:
         raise SystemExit("Bolo couldn't open its window. Run python bolo.py in a terminal to see why.")
     api.connect()
-    for vk in (VK_ENGLISH, VK_DO):  # keeps the key from also reaching the app you are in
-        if not win.user32.RegisterHotKey(None, vk, 0x4000, vk):
-            show(f"Another program also uses F{vk - 0x6F}, so both will react to it.", "problem")
+    claim_keys()
     apps.installed()
     threading.Thread(target=about.look_for_newer, daemon=True).start()
-    win.watch_for_stop(LABELS)
-    show("Ready. Hold Right Ctrl to write, F8 to write in English, F9 to ask.", "ready")
+    win.watch_for_stop(keys.codes)
+    show("Ready. Hold {} to write, {} to write in English, {} to ask.".format(*map(keys.name, LABELS)), "ready")
     while not overlay.closed.is_set():
+        claim_keys()
         turn()
         time.sleep(0.01)
     finish()

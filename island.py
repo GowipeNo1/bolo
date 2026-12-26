@@ -8,6 +8,7 @@ import math
 import time
 import tkinter as tk
 
+import keys
 import win
 from overlay import BUSY, DOTS
 from win import user32
@@ -17,7 +18,7 @@ WIDTH, HEIGHT, REST = 560, 260, (62, 28)  # the most it can grow to, and its siz
 WRAP, LONGEST = 430, 300  # of a message: pixels, letters
 BARS = 4
 SHOWN = 10  # seconds that a ring stays
-WELCOME = "I'm up here. Hold F9 and talk, or click me to open Bolo."
+WELCOME = "I'm up here. Hold {} and talk, or click me to open Bolo."
 
 
 class Island:
@@ -86,7 +87,7 @@ class Island:
         """Draw the next moment. True while it changes shape, so the next one should come soon."""
         now, stays = time.monotonic(), self.is_minimized()
         if stays and not self.stays and self.state not in BUSY:
-            self.present(WELCOME, "ready")
+            self.present(WELCOME.format(keys.name(keys.DO)), "ready")
         self.stays = stays
         if now > self.until:
             self.until = math.inf

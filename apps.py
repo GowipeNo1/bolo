@@ -15,6 +15,7 @@ import comtypes
 import comtypes.client
 
 import api
+import keys
 
 APPS = {
     "notepad": "notepad.exe", "calculator": "calc.exe", "file explorer": "explorer.exe", "settings": "ms-settings:",
@@ -294,7 +295,7 @@ def start(target):
 def open_url(url, browser="default"):
     """Open a link. Returns None, or something the user should know."""
     if len(url) > LONGEST_LINK:
-        raise OSError("That message is too long for a link. Open the app and dictate it with Right Ctrl instead.")
+        raise OSError(f"That message is too long for a link. Open the app and dictate it with {keys.name(keys.TYPE)} instead.")
     if browser in BROWSERS:
         try:
             os.startfile(BROWSERS[browser], arguments=url)

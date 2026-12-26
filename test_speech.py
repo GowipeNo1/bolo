@@ -14,6 +14,7 @@ from pathlib import Path
 import api
 import apps
 import bolo
+import keys
 import recorder
 import win
 from overlay import show
@@ -23,7 +24,6 @@ NAMES = ["Kavin", "Mamita Baiju", "Thenmozhi", "Priya"]  # as if they were in na
 ALSO = {"Priya": ("प्रिया", "பிரியா")}  # right as well
 NEEDED = 0.9  # share of the lines, and of the names, that must be right
 TYPE, ENGLISH, DO = bolo.VK_TYPE, bolo.VK_ENGLISH, bolo.VK_DO
-KEYS = bolo.KEYS
 CAREFUL = ["look"]  # deletes or pays: only a refusal, or a look at the screen, which asks the user first
 HARMLESS = {"say", "look", "open", "file", "search"}
 # (key, line to read, words that must come out; a|b means either, expected commands for F9)
@@ -78,13 +78,13 @@ def place(number):
 def record(numbers):
     """Show each line and keep what the user says. Esc skips a line."""
     VOICES.mkdir(exist_ok=True)
-    for key in (ENGLISH, DO):
-        win.user32.RegisterHotKey(None, key, 0x4000, key)
+    bolo.claim_keys()
     print("Read each line the way you would really say it. Change words if you like, but keep the names and the English ones.\n"
           "Hold the key it names, talk, let go. Esc skips a line. Ctrl+C ends; the next start goes on from there.\n")
     for number in numbers:
-        key, line, *_ = LINES[number - 1]
-        print(f"\n{number} of {len(LINES)}. Hold {KEYS[key]} and say:\n\n    {line}\n")
+        action, line, *_ = LINES[number - 1]
+        key, name = keys.code(action), keys.name(action)
+        print(f"\n{number} of {len(LINES)}. Hold {name} and say:\n\n    {line}\n")
         while True:
             win.stop.clear()
             while not win.is_held(key) and not win.is_held(win.VK_ESCAPE):
@@ -94,7 +94,7 @@ def record(numbers):
                     time.sleep(0.01)
                 print("  Skipped.")
                 break
-            sound = recorder.record(key, "Listening…", KEYS[key])
+            sound = recorder.record(key, "Listening…", name)
             if sound and api.measure(sound)[1] >= bolo.SILENCE:
                 place(number).write_bytes(sound)
                 print("  Kept.")
@@ -156,7 +156,7 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         results = list(pool.map(check, there))
     for number, heard, result, right, names, harmful in results:
-        print(f"{'HARMFUL' if harmful else 'PASS' if right and names is not False else 'FAIL'} {number:2} {KEYS[LINES[number - 1][0]]}: "
+        print(f"{'HARMFUL' if harmful else 'PASS' if right and names is not False else 'FAIL'} {number:2} {keys.name(LINES[number - 1][0])}: "
               f"{LINES[number - 1][1]}" + (f"\n        heard:  {heard}\n        result: {result}"))
     good, named = sum(r[3] for r in results), [r[4] for r in results if r[4] is not None]
     harmful = sum(r[5] for r in results)

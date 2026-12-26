@@ -6,6 +6,7 @@ Run: python test_screen.py              (scripted answers instead of Sarvam: fre
 """
 import ctypes
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -424,6 +425,21 @@ def check_window():
     assert saved[-1] == ("BOLO_MIC", "") and own.mic.get() == window.WINDOWS_MIC
     own.at_start.set(False), own.switch_start()
     assert saved[-1] == ("start", False)
+    before = {name: os.environ.pop(name, None) for name in keys.SETTINGS.values()}
+    api.save_setting = os.environ.__setitem__
+    own.open_settings()
+    assert [own.keys[action].get() for action in keys.SETTINGS] == ["Right Ctrl", "F8", "F9"]
+    own.choose_key(keys.DO, "F8")
+    assert [own.keys[action].get() for action in keys.SETTINGS] == ["Right Ctrl", "F9", "F8"], "the two swap"
+    assert [own.caps[action].cget("text") for action in keys.SETTINGS] == ["Right Ctrl", "F9", "F8"], "the first page says so too"
+    own.add("", "ready")
+    assert own.detail.cget("text").startswith("Hold F8 "), own.detail.cget("text")
+    own.choose_key(keys.TYPE, "Scroll Lock")
+    root.update()
+    for name, value in before.items():
+        os.environ.pop(name, None)
+        if value is not None:
+            os.environ[name] = value
     own.close_settings()
     root.update()
     assert own.papers.winfo_viewable() and not own.mics.winfo_viewable()
@@ -820,13 +836,14 @@ if __name__ == "__main__":
 
         import api
         import bolo
+        import keys
         import overlay
         import screen
         import ui
         import win
         CONFIRM, SEND, win.send = win.confirm, win.send, only_practice
         win.KEYS |= {"escape": win.VK_ESCAPE, "y": 0x59, "talk": 0x87}  # F24 plays the talk key, so a running Bolo doesn't hear it
-        win.watch_for_stop((*bolo.LABELS, win.KEYS["talk"]))
+        win.watch_for_stop(lambda: (*keys.codes(), win.KEYS["talk"]))
         checks = [check_first_start, check_window, check_island, check_minimized, check_ring, check_native, check_hands, check_cover, check_browser, check_address, check_files]
         chosen = [check for check in checks if check.__name__ in sys.argv]
         if unknown := set(sys.argv[1:]) - {"--live"} - {check.__name__ for check in checks}:

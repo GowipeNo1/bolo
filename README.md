@@ -82,6 +82,8 @@ python bolo.py
 Some things are optional, all under **Settings**:
 
 - **Your microphone.** Bolo listens to the one Windows uses, or to the one you choose here. **Try it** shows whether it hears you.
+- **Your keys.** Give each of the three things another key, for example when you need F9 in Excel. While Bolo runs, other apps
+  don't get its keys, except Right Ctrl. Below, F9 means the key you chose for it.
 - **Start with Windows.** Then only the island appears. It is off until you tick it.
 - **Your names.** Press **Names and contacts**, and `names.txt` opens. A name there is spelled right, and one with a phone
   number or email address can be messaged by name. Save the file, and Bolo knows it.
@@ -118,6 +120,7 @@ Some things are optional, all under **Settings**:
 | `ui.py`, `win.py` | reading buttons and fields, the mouse, the keyboard and pictures, through Windows itself |
 | `recorder.py` | the microphone, held or hands-free |
 | `paper.py` | explains a bill, a letter or a notice, and checks the numbers |
+| `keys.py` | the three keys to talk with, and the ones to choose from |
 | `about.py` | the version, the log, and the look for a newer version |
 | `build.cmd`, `setup.iss` | make `Bolo-Setup.exe`. Bolo then runs without Python and keeps the key, names and log in `%APPDATA%\Bolo` |
 | `window.py`, `island.py`, `overlay.py` | Bolo's window, its island, and what feeds them |

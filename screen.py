@@ -7,6 +7,7 @@ import time
 from itertools import takewhile
 
 import api
+import keys
 import overlay
 import ui
 import win
@@ -45,7 +46,6 @@ FREE_KEYS = {
 }
 PASTES = re.compile(r"paste\b|move here|copy here", re.I)
 PRIVATE = re.compile(r"\b(incognito|inprivate|private)\b", re.I)  # titles that are never listed
-TALK_KEYS = {"f8", "f9"}
 CLICKS = ("click", "double", "right", "add")
 # What opens a menu, a window or another page. The model must see that before it goes on.
 OPENS = {("press", f"ctrl+{letter}") for letter in "ghnoprst"} | {("press", key) for key in ("f5", "ctrl+shift+s", "ctrl+shift+n", "alt+left", "alt+right")}
@@ -158,7 +158,8 @@ def wait(answer, meanwhile=lambda: None):
 def is_key(combo):
     """One key, or one with Ctrl, Shift or Alt. Never the talk keys, or a modifier alone."""
     *before, key = combo.split("+")
-    return (key in win.KEYS and key not in {"ctrl", "shift", "alt", *TALK_KEYS} and set(before) <= {"ctrl", "shift", "alt"}
+    own = [win.KEYS.get(key) == code for code in keys.codes()]
+    return (key in win.KEYS and key not in {"ctrl", "shift", "alt"} and not any(own) and set(before) <= {"ctrl", "shift", "alt"}
             and len(set(before)) == len(before) and combo != "alt+tab")
 
 

@@ -61,7 +61,7 @@ declare(
     SetWindowDisplayAffinity=(INT, HWND, DWORD), SetWindowRgn=(INT, HWND, HANDLE, INT), MonitorFromWindow=(HANDLE, HWND, DWORD), GetMonitorInfoW=(INT, HANDLE, HANDLE),
     GetWindowRect=(INT, HWND, HANDLE), GetDC=(HANDLE, HWND), ReleaseDC=(INT, HWND, HANDLE), GetCursorPos=(INT, HANDLE),
     SetCursorPos=(INT, INT, INT), SendInput=(UINT, UINT, HANDLE, INT), GetAsyncKeyState=(ctypes.c_short, INT),
-    AllowSetForegroundWindow=(INT, DWORD), RegisterHotKey=(INT, HWND, INT, UINT, UINT), MessageBoxW=(INT, HWND, TEXT, TEXT, UINT))
+    AllowSetForegroundWindow=(INT, DWORD), RegisterHotKey=(INT, HWND, INT, UINT, UINT), UnregisterHotKey=(INT, HWND, INT), MessageBoxW=(INT, HWND, TEXT, TEXT, UINT))
 declare(
     gdi32, CreateRoundRectRgn=(HANDLE, INT, INT, INT, INT, INT, INT), CreateCompatibleDC=(HANDLE, HANDLE), CreateCompatibleBitmap=(HANDLE, HANDLE, INT, INT),
     SelectObject=(HANDLE, HANDLE, HANDLE), SetStretchBltMode=(INT, HANDLE, INT),
@@ -102,8 +102,9 @@ def is_held(vk):
     return bool(user32.GetAsyncKeyState(vk) & 0x8000)
 
 
-def watch_for_stop(talk_keys=()):
+def watch_for_stop(talk_keys=list):
     """Set `stop` on Esc. While Bolo works in a window, the mouse, Alt, Windows and talk keys do the same.
+    `talk_keys()` gives their numbers, because the user can change them.
 
     Runs until the program ends.
     """
@@ -112,7 +113,7 @@ def watch_for_stop(talk_keys=()):
 
     def watch():
         while True:
-            took_over = pressed((*TAKE_OVER, *talk_keys))  # asked every time, so an old press isn't reported later
+            took_over = pressed((*TAKE_OVER, *talk_keys()))  # asked every time, so an old press isn't reported later
             escape = pressed((VK_ESCAPE,))
             if _own_keys.is_set():
                 _watched.release()
