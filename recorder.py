@@ -35,6 +35,21 @@ def mci(command):
         raise OSError(f"Sound: {text.value}")
 
 
+def microphone():
+    """The name of the microphone Windows records from, or None."""
+    number, flags = ctypes.c_uint(0xFFFFFFFF), ctypes.c_uint(0)
+    winmm.waveInMessage(ctypes.c_void_p(-1), 0x2015, ctypes.byref(number), ctypes.byref(flags))  # which one is preferred
+    about = (ctypes.c_ubyte * 80)()  # WAVEINCAPSW: 8 bytes, then the name in 32 letters
+    if number.value == 0xFFFFFFFF or winmm.waveInGetDevCapsW(ctypes.c_size_t(number.value), about, 80):
+        return None
+    return bytes(about)[8:72].decode("utf-16-le").partition("\0")[0]
+
+
+def no_sound():
+    return (f"I heard no sound from “{microphone() or 'your microphone'}”. If that is the wrong one, choose yours in Windows "
+            "Settings, System, Sound, Input. Or is it muted?")
+
+
 def start(name):
     mci(f"open new type waveaudio alias {name}")
     mci(f"set {name} time format ms bitspersample 16 channels 1 samplespersec 16000 bytespersec 32000 alignment 2")

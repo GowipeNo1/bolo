@@ -137,8 +137,8 @@ class Window:
                      highlightthickness=1, highlightbackground=LINE, highlightcolor=READY, cursor="hand2")
         names["menu"].config(bg=LINE, fg=INK, activebackground=READY, activeforeground=BACK, bd=0, font=("Nirmala UI", 10))
         names.pack(side="left")
-        self.aloud = tk.BooleanVar(self.top, os.environ.get("BOLO_VOICE", "").lower() == "on")
-        tk.Checkbutton(bottom, text="Say answers aloud", variable=self.aloud, command=self.switch_voice, bg=BACK, fg=INK,
+        self.aloud = tk.BooleanVar(self.top, os.environ.get("BOLO_VOICE", "").lower() != "off")
+        tk.Checkbutton(bottom, text="Talk back to me", variable=self.aloud, command=self.switch_voice, bg=BACK, fg=INK,
                        selectcolor=LINE, activebackground=BACK, activeforeground=INK, font=("Nirmala UI", 10), bd=0,
                        highlightthickness=1, highlightbackground=BACK, highlightcolor=READY).pack(anchor="w", pady=(0, self.px(8)))
         self.button(bottom, "Names and contacts", self.edit_names).pack(side="left")

@@ -98,7 +98,7 @@ def record(numbers):
                 print("  Kept.")
                 break
             if sound:
-                show("Your microphone gave no sound. Is it muted?", "problem")
+                show(recorder.no_sound(), "problem")
     print(f"\n{sum(place(n).exists() for n in range(1, len(LINES) + 1))} of {len(LINES)} lines are recorded.")
 
 

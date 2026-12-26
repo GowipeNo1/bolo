@@ -81,7 +81,9 @@ Two things are optional:
 
 - **Your names.** Press **Names and contacts**, and `names.txt` opens. A name there is spelled right, and one with a phone
   number or email address can be messaged by name. Save the file, and Bolo knows it.
-- **Spoken answers.** Tick **Say answers aloud**, and Bolo also speaks them. It keeps that choice in `.env`.
+- **It talks back.** After F9, Bolo says what it did, what it found or what is in the way, in a calm voice made by Sarvam's
+  **Bulbul v4 Pro** (or Bulbul v4 Flash, when your account doesn't have Pro). It never reads your dictation or your messages
+  aloud. Esc or a talk key ends it. Untick **Talk back to me** for silence; it keeps that choice in `.env`.
 
 ## How it works
 
@@ -146,7 +148,8 @@ window is gone when you clear it or quit.
   Windows reports for that button. It also asks before it clicks a button without a name, opens a file in File Explorer, or
   goes to a web address. The same goes for moving or pasting files, and for keys that may close, send or delete something.
 - It asks before it opens a web address or one of your files that you didn't name yourself, because a page could have asked
-  for it. It also asks before it types several lines anywhere but in Notepad, WordPad, Word or a spreadsheet.
+  for it. It also asks before it types several lines anywhere but in Notepad, WordPad, Word or a spreadsheet,
+  and before it replaces or deletes everything in a document that it can read.
 - After every 15 looks at the screen it tells you what the task has cost so far, and asks whether to go on.
 - Before it presses Enter, it shows you the text and asks. It doesn't ask in search boxes, or on the page in Notepad, WordPad
   and Word, where Enter only starts a new line.
@@ -168,6 +171,7 @@ From Sarvam's price list on 25 December 2026, before tax:
 | A message, a search or an event | ₹0.05 |
 | Each look at a window | ₹0.05 more |
 | Explaining a paper, for each page | ₹0.55 |
+| Saying a short reply aloud | about ₹0.10 (Sarvam doesn't list a price for Bulbul v4 Pro yet) |
 
 Bolo's window shows what you have used since you started it.
 

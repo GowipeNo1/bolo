@@ -18,6 +18,7 @@ import unicodedata
 from collections import deque
 from datetime import datetime, timedelta
 from functools import partial
+from itertools import cycle
 from pathlib import Path
 
 import api
@@ -154,6 +155,10 @@ LANGUAGE = pattern(
     "|తెలుగు|హిందీ|ಕನ್ನಡ|ಹಿಂದಿ|മലയാള|ഹിന്ദി|বাংলা|হিন্দি|ગુજરાતી|હિન્દી|ਪੰਜਾਬੀ|ਹਿੰਦੀ|ଓଡ଼ିଆ|ହିନ୍ଦୀ")
 WEEKDAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
 WORKS_IN = {"look", "type", "edit", "again", "key", "scroll"}  # steps that need another program's window
+QUIET = {"key", "scroll", "stop"}  # small things that are done without a word
+DONE = ("Done.", "There you are.", "All set.")  # said when the screen shows only the steps, or the user's own message
+IN_ENGLISH = "Messages are written in English."
+ANSWER_ME = "What you say to me is in the language of my request."
 MAX_COMMANDS = 6  # a model that repeats itself must not open twenty tabs
 
 # "this" and "here"
@@ -164,6 +169,8 @@ MATH = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, as
         ast.Pow: operator.pow, ast.Mod: operator.mod}
 
 last_text = ""  # kept in memory only, for "type it again"
+reply = None  # what is said after the last request, when that isn't what the screen shows; "" is nothing
+endings = cycle(DONE)
 recorded = deque()  # (key, window, sound, pieces on their way, typed text or paper) of requests that are not handled yet
 earlier = deque(maxlen=3)  # (when, request, outcome) of the last requests, in memory only
 
@@ -209,7 +216,7 @@ def listen():
     if isinstance(wav, list):
         wav = [answer for answer in wav if answer]  # without the silent pieces
     if not wav or isinstance(wav, bytes) and api.measure(wav)[1] < SILENCE:
-        show("Your microphone gave no sound. Is it muted?", "problem")
+        show(recorder.no_sound(), "problem")
         return False
     if isinstance(wav, bytes) and in_password_field(vk):
         return False
@@ -229,13 +236,19 @@ def sarvam(call, *values, **options):
 
 
 def talk(text, language):
-    """Say it aloud too, when BOLO_VOICE=on is in .env."""
-    if os.environ.get("BOLO_VOICE", "").lower() == "on":
+    """Say it aloud too, unless BOLO_VOICE=off is in .env. The work is done by now, so without a voice nothing is lost."""
+    if not text or os.environ.get("BOLO_VOICE", "").lower() == "off":
+        return
+    if script(text) == "en-IN":
+        language = "en-IN"  # what was asked in Tamil may be answered in English
+    try:
         sound = sarvam(api.speak, text, language)
         hush()  # the last answer may still be playing
         VOICE.write_bytes(sound)
         mci(f'open "{VOICE}" type waveaudio alias voice')
         mci("play voice")
+    except Exception as error:
+        print(f"  (not said aloud: {type(error).__name__})")
 
 
 def script(text):
@@ -397,7 +410,7 @@ def plan(request, window=0):
         user += f"In front: {win.window_title(window)[:100]} ({win.program(window)})\n"
     user += f"Request: {request}"
     if not LANGUAGE.search(request):  # without this, a request all in Kannada is answered in Kannada about half the time
-        user += "\nMessages are written in English."
+        user += "\n" + IN_ENGLISH
     return parse(sarvam(api.chat, api.PLANNER, SYSTEM, user, reasoning_effort="none", max_tokens=600), request)
 
 
@@ -513,13 +526,14 @@ def do(request, window):
 
 
 def carry_out(request, window):
-    before = win.front()
+    global reply
+    reply, before = None, win.front()
     commands = instant.match(request, win.program(window)) or stay(plan(request, window), request, window)
     if commands == [("edit",)] and not ui.selected():
         commands = [("look",)]  # nothing is selected, so they mean what the window shows
     text = planned = ", ".join(" ".join(map(str, command)) for command in commands if command != ("look",))
     show(text or "look", "working")
-    state, opened = "done", False
+    state, opened, kind = "done", False, ""
     for position, (kind, *values) in enumerate(apps.resolve(commands)):
         if win.stop.is_set():
             return "problem", "Stopped."
@@ -547,7 +561,8 @@ def carry_out(request, window):
             arrived = not opened or win.wait_for_new(before)
             past = [f"earlier request: {line}" for line in before_this()]
             done = [planned if "->" in planned else f"{planned} -> {'ok' if arrived else screen.NOT_YET}"] if position else []
-            state, text = screen.run(request, partial(launch, request=request), past + done)
+            asked = request if LANGUAGE.search(request) else f"{request}\n({IN_ENGLISH} {ANSWER_ME})"
+            state, text = screen.run(asked, partial(launch, request=request), past + done)
         elif kind == "say":
             state, text = "say", values[0]
         elif kind == "type":
@@ -566,6 +581,8 @@ def carry_out(request, window):
             state, planned = "done", f"{planned} -> not typed yet: {text}"  # the helper that looks can find the field
         if state != "done":
             break  # the next step was planned for after this one worked
+    if state == "done" and kind != "look":
+        reply = "" if kind in QUIET else text if kind in ("url", "file") and text != planned else next(endings)
     return state, text
 
 
@@ -615,12 +632,14 @@ def handle(vk, window, wav):
         state, text = "problem", "I heard nothing."
     show(text, state)
     print(f"  {time.monotonic() - start:.1f}s, about ₹{api.spent - before:.2f}")
-    if state == "say":
-        talk(text, language)
+    if vk == VK_DO and request:
+        talk(text if reply is None else reply, language)
 
 
 def turn():
     """Listen once, then carry out the oldest request."""
+    if win.stop.is_set():  # Esc also ends what is being said
+        hush()
     win.stop.clear()
     try:
         listen()

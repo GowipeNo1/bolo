@@ -13,13 +13,16 @@ from pathlib import Path
 
 import httpx
 from sarvamai import SarvamAI, TooManyRequestsError
+from sarvamai.core.api_error import ApiError
 
 from instant import same_letters
 
 PLANNER = "sarvam-105b"
 EYES = "glm5.3-flash"  # aims steadily in pixels; qwen38-27b switches between scales at random
-# Rupees before GST, from Sarvam's price list on 25 December 2026.
-HEAR_MINUTE, DICTATE_MINUTE, SPEAK_LETTER, READ_PAGE = 0.49, 0.50, 0.002, 0.50
+SPEAKS = ["bulbul:v4-pro", "bulbul:v4-flash"]  # the first one that works; Sarvam switches Pro on for each account
+SPEAKER = "shubh_en_narration_gentle"  # calm and unhurried, in every language
+# Rupees before GST, from Sarvam's price list on 25 December 2026. Bulbul v4 Pro isn't on it, so it counts as much as v3.
+HEAR_MINUTE, DICTATE_MINUTE, SPEAK_LETTER, READ_PAGE = 0.49, 0.50, 0.003, 0.50
 PER_MILLION = {PLANNER: (10, 0.25, 25), EYES: (13.5, 2.5, 45)}  # tokens in, tokens in from the cache, tokens out
 VOICES = {"bn-IN", "en-IN", "gu-IN", "hi-IN", "kn-IN", "ml-IN", "mr-IN", "od-IN", "pa-IN", "ta-IN", "te-IN"}
 
@@ -159,9 +162,17 @@ def read_paper(data, ending, kind):
 def speak(text, language):
     """The text as a spoken WAV, in the user's language when Sarvam has a voice for it."""
     text = text[:MOST_SPOKEN]
-    result = client.text_to_speech.convert(
-        text=text, language_code=language if language in VOICES else "en-IN", model="bulbul:v4-flash",
-        output_audio_codec="wav")
+    for model in list(SPEAKS):
+        try:
+            result = client.text_to_speech.convert(
+                text=text, language_code=language if language in VOICES else "en-IN", model=model, speaker=SPEAKER,
+                output_audio_codec="wav")
+            break
+        except ApiError as error:
+            if model == SPEAKS[-1]:
+                raise
+            if error.status_code == 422:  # this account doesn't have it
+                SPEAKS.remove(model)
     charge(len(text) * SPEAK_LETTER)
     return base64.b64decode(result.audios[0])
 

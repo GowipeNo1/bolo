@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace as Reply
 
 import httpx
+from sarvamai.core.api_error import ApiError
 
 import api
 import apps
@@ -685,6 +686,44 @@ def test_looking_and_acting():
     listed[0] = FIELD._replace(name="Name")
     assert len(work((1, 'click #1\ntype "Asha"'), (2, 'done "x"'))[1]) == 2, "an empty field just gets the text"
     listed.clear()
+    # someone's old note must not get the new one typed into it
+    page = {"text": "Meeting notes"}
+    win.program, ui.focused, ui.selected = lambda window: "notepad", lambda: FIELD._replace(kind="document"), lambda: ""
+    ui.written = lambda: page["text"]
+    outcome, acted, told = work((1, 'type "Milk"'), (2, 'click 1 1 "Text"\ntype "Milk"\ntype "Eggs"'), (3, 'done "x"'))
+    assert outcome == ("done", "x") and [c[0] for c in acted] == ["click", "type", "type"], "it is told once, then it may add to it"
+    assert "already has the user's text" in told[0] and "ctrl+n" in told[0]
+    ui.selected = lambda: "Meeting"
+    assert len(work((1, 'type "Lunch"'), (2, 'done "x"'))[1]) == 1, "selected words are replaced"
+    # replacing all of it is the same as deleting it: told once, then only with the user's yes, by any key
+    ui.selected, asked, says = lambda: "Meeting\r\nnotes", [], [False]
+    win.confirm = lambda question, window: asked.append(question) or says[0]
+    for line in ('type "Milk"', "press delete", "press backspace", "press ctrl+x", "press ctrl+v", "press enter"):
+        asked.clear()
+        outcome, acted, told = work((1, "press ctrl+a\n" + line), (2, line), (3, 'done "x"'))
+        assert outcome == ("problem", "Okay, I didn't do it.") and [c[1] for c in acted] == ["ctrl+a"] and len(asked) == 1, (line, outcome, acted)
+        assert "ctrl+n" in told[1] and "everything" in asked[0], told
+    says[0] = True
+    assert len(work((1, 'type "Milk"'), (2, 'type "Milk"'), (3, 'done "x"'))[1]) == 1, "the user said yes"
+    asked.clear()
+    ui.selected, page["text"] = lambda: "", ""
+    outcome, acted, _ = work((1, 'type "Milk"'), (2, 'press ctrl+a\ntype "Eggs"'), (3, 'done "x"'))
+    assert len(acted) == 3 and not asked, "an empty page just gets the text"
+
+    def pages(*texts):  # what the document says after each step
+        for page["text"] in texts:
+            yield "ok"
+
+    ui.selected = lambda: page["text"]
+    outcome, acted, _ = work((1, 'type "Milk"'), (2, 'type "Eggs"'), (3, 'done "x"'), results=pages("Milk", "Eggs"))
+    assert outcome == ("done", "x") and len(acted) == 2 and not asked, "what Bolo wrote itself it may write again"
+    page["text"], says[0] = "", False
+    outcome, acted, _ = work((1, 'type "Milk"'), (2, "press ctrl+tab"), (3, "press delete"), (4, "press delete"), results=pages("Milk", "Meeting"))
+    assert outcome[0] == "problem" and len(acted) == 2 and len(asked) == 1, "another page in the same window is the user's again"
+    win.confirm = lambda question, window: True
+    ui.selected, page["text"] = lambda: "", "Meeting notes"
+    assert len(work((1, "press backspace"), (2, 'done "x"'))[1]) == 1, "one letter is no loss"
+    win.program = lambda window: "practice"
     # opening things; what comes after a click must wait for a fresh look
     win.front, win.wait_for_new = lambda: now["window"], lambda before: now.update(window=30) or True
     assert work((1, 'open brave\nsearch "x"\nclick 1 1 "A"'), (2, 'done "x"'))[:2] == (("done", "x"), []) and launched == [[("open", "brave"), ("search", "x")]]
@@ -1095,7 +1134,7 @@ def test_corrected_speech():
     seen = []
     api.dictate, api.hear = lambda *_, **__: "Byju is here", lambda *_: ("search Byju", "en-IN")
     bolo.write, bolo.do = lambda text, window: ("done", seen.append(text)), lambda text, window: ("done", seen.append(text) or text)
-    bolo.show, win.process_id = lambda *_: None, lambda window: 0
+    bolo.show, bolo.talk, win.process_id = lambda *_: None, lambda *_: None, lambda window: 0
     bolo.handle(bolo.VK_TYPE, 1, b""), bolo.handle(bolo.VK_DO, 1, b""), bolo.handle(bolo.VK_DO, 1, "about Byju's")
     assert seen == ["Baiju is here", "search Baiju", "about Byju's"], "what the user typed stays as it is"
 
@@ -1168,6 +1207,105 @@ def test_paper_request():
     bolo.show, bolo.talk = lambda *message: shown.append(message), lambda *words: spoken.append(words)
     bolo.handle(bolo.VK_DO, 1, Path("bill.png"))
     assert shown[-1] == ("Pay it.\nOn the paper: ₹5", "say") and spoken == [("Pay it.", "ta-IN")]
+
+
+def test_what_is_said_aloud():
+    spoken, looked = [], []
+    bolo.show, bolo.talk, bolo.stay = lambda *_: None, lambda *words: spoken.append(words), lambda commands, *_: commands
+    win.process_id, win.front, win.program, win.user32 = lambda window: 0, lambda: 1, lambda window: "chrome", Reply(GetForegroundWindow=lambda: 1)
+    apps.installed, apps.start, apps.open_url = lambda: INSTALLED, lambda *_: None, lambda *_: None
+    bolo.write, bolo.may_visit, screen.off_limits = lambda text, window: ("done", text), lambda *_: True, lambda window: None
+    bolo.press, bolo.scroll, bolo.keep_listening = lambda *_: ("done", "undo"), lambda *_: ("done", "scroll"), lambda: None
+    screen.run = lambda request, launch, history=(): looked.append(request) or ("done", "Draft save ஆயிடுச்சு.")
+
+    def said(request, *commands, heard=None):
+        spoken.clear()
+        bolo.plan = lambda *_: list(commands)
+        api.hear = lambda *_: (request, heard)
+        bolo.handle(bolo.VK_DO, 1, recording() if heard else request)
+        return spoken[0] if spoken and spoken[0][0] else None
+
+    assert said("please do it", ("look",)) == ("Draft save ஆயிடுச்சு.", "ta-IN"), "what it did"
+    assert said("where is Delhi now", ("say", "In India."), heard="ta-IN") == ("In India.", "ta-IN")
+    assert said("बता दो", ("say", "ती इथे आहे."), heard="mr-IN") == ("ती इथे आहे.", "mr-IN"), "Marathi isn't Hindi"
+    for commands in ([("open", "word")], [("type", "My private message.")]):
+        words = {said("please do it", *commands)[0] for _ in range(9)}
+        assert words == set(bolo.DONE), "never the steps or the user's own message, and not always the same words"
+    apps.people = lambda: {"amma": apps.Person("Amma", "919876543210", "")}
+    assert said("whatsapp Amma", ("whatsapp", "Amma", "Hi"))[0] == "Check the message, then press send yourself.", "what is left to do"
+    assert said("undo that") is None and said("scroll down") is None, "no chatter for small things"
+    screen.run = lambda *_, **__: ("problem", "I can't see that.")
+    assert said("please do it", ("look",)) == ("I can't see that.", "en-IN")
+    api.dictate = lambda *_, **__: "Secret."
+    spoken.clear()
+    bolo.handle(bolo.VK_TYPE, 1, recording())
+    assert not spoken, "dictation is never read aloud"
+
+
+def test_messages_in_windows_are_english():
+    asked = []
+    win.front, win.program, bolo.stay = lambda: 1, lambda window: "chrome", lambda commands, *_: commands
+    win.process_id, win.user32 = lambda window: 0, Reply(GetForegroundWindow=lambda: 1)
+    bolo.show, bolo.plan = lambda *_: None, lambda *_: [("look",)]
+    screen.run = lambda request, launch, history=(): asked.append(request) or ("done", "ok")
+    bolo.do("message-ல நாளைக்கு meeting இருக்குன்னு எழுது", 1), bolo.do("message-ல நாளைக்கு meeting-னு தமிழ்ல எழுது", 1)
+    assert asked == ["message-ல நாளைக்கு meeting இருக்குன்னு எழுது\n(" + f"{bolo.IN_ENGLISH} {bolo.ANSWER_ME})", "message-ல நாளைக்கு meeting-னு தமிழ்ல எழுது"]
+
+
+def test_voice():
+    used, refused = [], []
+
+    def convert(**options):
+        used.append(options["model"])
+        if options["model"] in refused:
+            raise ApiError(status_code=refused[-1], body="no")
+        return Reply(audios=["AAAA"])
+
+    api.client, before = Reply(text_to_speech=Reply(convert=convert)), list(api.SPEAKS)
+    pro, flash = api.SPEAKS
+    assert api.speak("Done.", "ta-IN") == b"\0\0\0" and used == [pro]
+    refused[:] = [pro, 429]
+    assert api.speak("Done.", "ta-IN") and used[1:] == [pro, flash], "busy: the other model speaks"
+    refused[:] = [pro, 422]
+    api.speak("Done.", "ta-IN"), api.speak("Done.", "ta-IN")
+    assert used[3:] == [pro, flash, flash], "an account without Pro is asked only once"
+    refused[:] = [flash, 401]
+    try:
+        api.speak("Done.", "ta-IN")
+        raise AssertionError("both refused")
+    except ApiError:
+        api.SPEAKS[:] = before
+
+
+def test_talk():
+    played, setting = [], os.environ.pop("BOLO_VOICE", None)
+    bolo.hush, bolo.mci, bolo.sarvam = lambda: played.append("hush"), played.append, lambda *asked: asks.append(asked[1:]) or b"sound"
+    asks = []
+    with tempfile.TemporaryDirectory() as folder:
+        bolo.VOICE = Path(folder) / "voice.wav"
+        bolo.talk("Done.", "en-IN")
+        assert played[-1] == "play voice" and bolo.VOICE.read_bytes() == b"sound", "it speaks unless that is switched off"
+        bolo.talk("Done.", "ta-IN"), bolo.talk("முடிஞ்சது.", "ta-IN")
+        assert asks[1:] == [("Done.", "en-IN"), ("முடிஞ்சது.", "ta-IN")], "English words get English sounds"
+        for problem in (OSError("no sound"), screen.Stopped("Stopped.")):
+            def fail(*_, problem=problem):
+                raise problem
+            played.clear()
+            bolo.sarvam = fail
+            bolo.talk("Done.", "en-IN")
+            assert not played, "the work is done, so a silent voice is no problem"
+        os.environ["BOLO_VOICE"] = "off"
+        bolo.sarvam = lambda *_: 1 / 0
+        bolo.talk("Done.", "en-IN")
+        bolo.listen, played[:] = lambda: False, []
+        win.stop.set()
+        bolo.turn()
+        assert played == ["hush"], "Esc also ends what is being said"
+        bolo.turn()
+        assert played == ["hush"]
+    os.environ.pop("BOLO_VOICE")
+    if setting is not None:
+        os.environ["BOLO_VOICE"] = setting
 
 
 def test_read_paper():
