@@ -149,6 +149,7 @@ PRESSING = pattern(
 CALENDAR = pattern(r"\b(calendar|remind(er)?|appointment|schedule|event)\b|காலண்டர்|நினைவூட்ட|ரிமைண்ட|कैलेंडर|याद दिला|रिमाइंड|క్యాలెండర్|గుర్తు చే"
                    r"|ಕ್ಯಾಲೆಂಡರ್|ನೆನಪಿಸ|കലണ്ടർ|ഓർമ്മിപ്പി|ক্যালেন্ডার|মনে করিয়ে|કેલેન્ડર|યાદ કરાવ|ਕੈਲੰਡਰ|ਯਾਦ ਕਰਾ|କ୍ୟାଲେଣ୍ଡର|ମନେ ପକା|आठवण कर")
 TIMER = pattern(r"\btimer\b|டைமர்|टाइमर|టైమర్|ಟೈಮರ್|ടൈമർ|টাইমার|ટાઇમર|ਟਾਈਮਰ|ଟାଇମର")
+PAYING = pattern(r"\b(pay|recharge)\b|ரீசார்ஜ்|பணம் கட்ட|भुगतान|रिचार्ज|చెల్లించ|రీఛార్జ్|ಪಾವತಿ|ರೀಚಾರ್ಜ್|റീചാർജ്|রিচার্জ|ચૂકવ|રિચાર્જ|ਭੁਗਤਾਨ|ରିଚାର୍ଜ")
 TELLING = pattern(r"\b(tell me|read|play|first)\b|சொல்ல|बता|सांग|చెప్ప|ಹೇಳ|പറയ|বলো|বলুন|કહે|ਦੱਸ|କୁହ")
 LANGUAGE = pattern(
     "hindi|tamil|telugu|kannada|malayalam|marathi|bengali|bangla|gujarati|punjabi|odia|urdu|हिंदी|हिन्दी|मराठी|தமிழ்|இந்தி|ஹிந்தி"
@@ -360,6 +361,8 @@ def parse(reply, request=""):
             break
         if verb in NAMED and len(parts) == (2 if verb == "whatsapp" else 3):
             if NAMED[verb].search(request):
+                if last[0] == "open" and NAMED[verb].search(last[1]):
+                    commands.pop()  # the link opens the site itself
                 commands.append((verb, *parts))
                 continue
             verb, text = "type", parts[-1]
@@ -393,6 +396,8 @@ def parse(reply, request=""):
             break
         elif verb == "type" and not commands:
             commands.append(("type", text))
+    if [c[0] for c in commands] == ["search"] and PAYING.search(request) and not ui.SEARCH_FIELD.search(request):
+        commands.append(("look",))  # a search alone pays nothing
     return commands[:MAX_COMMANDS] or [("look",) if request else ("say", "I didn't understand that request.")]
 
 

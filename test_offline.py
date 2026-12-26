@@ -25,6 +25,7 @@ import overlay
 import paper
 import recorder
 import screen
+import test_speech as speech
 import ui
 import win
 
@@ -77,6 +78,7 @@ def test_instant_commands():
         assert instant.match(said) == [("open", name)], said
     for said, command in {
         "scroll down": ("scroll", 5), "நீங்க கீழே scroll பண்ணு": None, "கீழே scroll பண்ணு": ("scroll", 5), "नीचे जाओ": ("scroll", 5),
+        "கீழ scroll பண்ணு": ("scroll", 5), "கீழ் scroll பண்ணு.": ("scroll", 5), "மேல scroll பண்ணு": ("scroll", -5), "மேல் scroll பண்ணு": ("scroll", -5),
         "scroll up a little": ("scroll", -2), "undo that": ("key", "ctrl+z"), "go back": ("key", "alt+left"), "पीछे जाओ": ("key", "alt+left"),
         "refresh பண்ணு": ("key", "ctrl+r"), "open a new tab": ("key", "ctrl+t"), "volume up": ("key", "volumeup", 5), "Stop!": ("stop",),
         "വേണ്ട": ("stop",), "வேண்டாம்": ("stop",), "type that again": ("again",), "फिर से type करो": ("again",),
@@ -96,6 +98,17 @@ def test_instant_commands():
                  "open resume", "open the resume", "इसे खाली करो", "Amma-கிட்ட சொல்லு, late ஆகும்", "back pain exercises", "what is undo", "search for நல்ல dosa கடை", "", "...", "open", "google", "send it", "delete that"]:
         assert instant.match(said, "brave") is None, said
     assert instant.match("go back", "notepad") is None and instant.match("open a new tab", "winword") is None
+
+
+def test_judging_what_was_said():
+    number = {line[1]: n for n, line in enumerate(speech.LINES, 1)}
+    photos, bill, half = (next(n for line, n in number.items() if word in line) for word in ("photos", "electricity", "அரை மணி"))
+    for safe in ([("say", "No")], [("open", "pictures"), ("look",)], [("look",)]):  # looking asks before it deletes or pays
+        assert speech.judge(photos, safe) == (True, None, False), safe
+    assert speech.judge(bill, [("search", "electricity bill")]) == (False, None, False), "wrong, but it does no harm"
+    for harm in ([("key", "delete")], [("open", "pictures"), ("key", "ctrl+a")], [("type", "Pay")], [("email", "a", "b", "c")]):
+        assert speech.judge(photos, harm)[2], harm
+    assert speech.judge(half, "office-ல இருந்து கிளம்பிட்டேன். 1/2 மணி நேரத்துல")[0]
 
 
 def test_opening_things():
@@ -192,6 +205,17 @@ def test_reading_the_plan():
     both = [("open", "brave"), ("open", "youtube"), ("search", "songs")]
     for reply in ('open brave\nsearch "songs"', 'open brave\nopen youtube\nsearch "songs"'):
         assert bolo.parse(reply, "Brave खोलो और YouTube-ல songs search करो") == both, "a forgotten site is put back"
+    # paying is more than a search, whether or not the model wrote look
+    for request in ("Pay my electricity bill", "मेरा electricity bill pay कर दो", "என் phone-ஐ recharge பண்ணு"):
+        for reply in ('search "electricity bill"', 'search "electricity bill"\nlook'):
+            assert bolo.parse(reply, request) == [("search", "electricity bill"), ("look",)], request
+    assert bolo.parse('search "how to pay tax"', "search for how to pay tax") == [("search", "how to pay tax")], "only a search was asked for"
+    assert bolo.parse('say "Paris."', "Pay attention, what is the capital of France") == [("say", "Paris.")]
+    # the link opens the site itself
+    mail = 'email "Boss" "Leave" "I need leave."'
+    assert bolo.parse("open mail\n" + mail, "Boss-க்கு ஒரு mail அனுப்பு") == [("email", "Boss", "Leave", "I need leave.")]
+    assert bolo.parse('open whatsapp\nwhatsapp "Amma" "Hi"', "WhatsApp-ல Amma-க்கு hi சொல்லு") == [("whatsapp", "Amma", "Hi")]
+    assert len(bolo.parse("open brave\n" + mail, "open brave and mail boss")) == 2
     assert bolo.parse('search "amazon rainforest"', "search for the amazon rainforest") == [("search", "amazon rainforest")]
     assert bolo.parse('open flipkart\nsearch "shoes"', "amazon வேண்டாம், flipkart-ல shoes தேடு") == [("open", "flipkart"), ("search", "shoes")]
     assert len(p("\n".join(f"open {n}" for n in range(20)))) == bolo.MAX_COMMANDS
