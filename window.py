@@ -7,15 +7,18 @@ import ctypes
 import math
 import os
 import shutil
+import threading
 import time
 import tkinter as tk
 import webbrowser
 from pathlib import Path
 from tkinter import filedialog
 
+import about
 import api
 import apps
 import paper
+import recorder
 import win
 from overlay import DOTS
 
@@ -31,6 +34,9 @@ TRY = ("YouTube-ல A R Rahman songs search பண்ணு", "Boss को mail 
 RESULT_SECONDS = 8  # how long a result stays before the globe is ready again
 MOST_LINES = 400  # of transcript
 KEY_PAGE = "https://dashboard.sarvam.ai"
+WINDOWS_MIC = "The one Windows uses"
+REPORT = ("Your log and a page for your report are open. Tell us what you did and what happened. The log has times and errors, "
+          "never what you said.")
 KEY_HELP = "Bolo stores it only on this computer, and sends it only to Sarvam."
 
 
@@ -46,12 +52,16 @@ def globe():
 
 
 class Window:
-    """`ask(request)` gets what the user types or the path of a paper, `stop()` and `close()` are the Stop button and the X."""
+    """`ask(request)` gets what the user types or the path of a paper, `stop()` is the Stop button and `close()` is Quit.
 
-    def __init__(self, root, scale, ask, stop, close):
+    The X only hides the window. `hidden` starts that way.
+    """
+
+    def __init__(self, root, scale, ask, stop, close, hidden=False):
         self.scale, self.ask, self.asked = scale, ask, False
         self.waited, self.drawn = 0.0, ""  # seconds since the last picture, and the state it showed
         self.key = None  # the field for the Sarvam key, while it is on screen
+        self.close = close
         self.state, self.since, self.turn, self.beat, self.swell = "ready", 0.0, 0.0, 0.0, 0.0
         self.shades = {state: [blend(colour, BACK, 0.12 + 0.88 * (level / (LEVELS - 1)) ** 1.6) for level in range(LEVELS)]
                        for state, colour in DOTS.items()}
@@ -60,12 +70,15 @@ class Window:
         top.minsize(self.px(900), self.px(620))
         width, height = self.px(1040), self.px(660)
         top.geometry(f"{width}x{height}+{(top.winfo_screenwidth() - width) // 2}+{max(0, (top.winfo_screenheight() - height) // 3)}")
-        top.protocol("WM_DELETE_WINDOW", close)
+        top.protocol("WM_DELETE_WINDOW", self.hide)
+        if hidden and api.load_key():
+            top.withdraw()
         self.picture = self.icon()
         top.iconphoto(True, self.picture)
         top.columnconfigure(1, weight=1)
         top.rowconfigure(0, weight=1)
         self.build_keys()
+        self.build_settings()
         self.build_globe(stop)
         self.build_transcript()
         self.build_line()
@@ -74,14 +87,23 @@ class Window:
         colour = int.from_bytes(bytes.fromhex(BACK[1:]), "little")
         for setting, value in ((20, 1), (34, colour), (35, colour)):  # dark title bar; its border and colour on Windows 11
             win.dwmapi.DwmSetWindowAttribute(self.handle, setting, ctypes.byref(ctypes.c_int(value)), 4)
-        top.lift()
-        top.focus_force()
+        if not self.is_minimized():
+            top.lift()
+            top.focus_force()
         self.line.focus_set()
         if not api.load_key():
             self.ask_key()
 
     def is_minimized(self):
-        return self.top.state() == "iconic"
+        """Is only the island on screen?"""
+        return self.top.state() in ("iconic", "withdrawn")
+
+    def hide(self):
+        """Go on working behind the island. Without a key there is nothing to go on with."""
+        if api.load_key():
+            self.top.withdraw()
+        else:
+            self.close()
 
     def reopen(self):
         self.top.deiconify()
@@ -102,6 +124,21 @@ class Window:
         made.bind("<Return>", lambda _: command())
         return made
 
+    def tick_box(self, parent, text, variable, command):
+        made = tk.Checkbutton(parent, text=text, variable=variable, command=command, bg=BACK, fg=INK, selectcolor=LINE,
+                              activebackground=BACK, activeforeground=INK, font=("Nirmala UI", 10), bd=0,
+                              highlightthickness=1, highlightbackground=BACK, highlightcolor=READY)
+        made.pack(anchor="w", pady=self.px(3))
+        return made
+
+    def choices(self, parent, variable, choices, command):
+        """A list to pick one from."""
+        made = tk.OptionMenu(parent, variable, *choices, command=command)
+        made.config(bg=LINE, fg=INK, activebackground=FAINT, activeforeground=BACK, relief="flat", bd=0, font=("Nirmala UI", 10),
+                    highlightthickness=1, highlightbackground=LINE, highlightcolor=READY, cursor="hand2")
+        made["menu"].config(bg=LINE, fg=INK, activebackground=READY, activeforeground=BACK, bd=0, font=("Nirmala UI", 10))
+        return made
+
     @staticmethod
     def icon():
         """Three bars of sound on a marigold square."""
@@ -112,7 +149,7 @@ class Window:
         return picture
 
     def build_keys(self):
-        side = tk.Frame(self.top, bg=BACK)
+        self.side = side = tk.Frame(self.top, bg=BACK)
         side.grid(row=0, column=0, sticky="ns", padx=(self.px(28), 0), pady=self.px(24))
         self.label(side, "Bolo", 26, weight="bold").pack(anchor="w")
         self.label(side, "Speak the way you talk.", 11, FAINT).pack(anchor="w", pady=(0, self.px(22)))
@@ -127,28 +164,88 @@ class Window:
             self.label(side, example, 10, FAINT, wraplength=self.px(240)).pack(anchor="w", pady=self.px(2))
         bottom = tk.Frame(side, bg=BACK)
         bottom.pack(side="bottom", anchor="w")
-        papers = tk.Frame(bottom, bg=BACK)
+        self.papers = papers = tk.Frame(bottom, bg=BACK)
         papers.pack(anchor="w", pady=(0, self.px(10)))
         self.button(papers, "Explain a paper", self.pick_paper).pack(side="left")
         self.label(papers, "in", 10, FAINT).pack(side="left", padx=self.px(6))
         self.languages = tk.StringVar(self.top, paper.LANGUAGES[paper.language()][1])
-        names = tk.OptionMenu(papers, self.languages, *(own for _, own in paper.LANGUAGES.values()), command=self.switch_language)
-        names.config(bg=LINE, fg=INK, activebackground=FAINT, activeforeground=BACK, relief="flat", bd=0, font=("Nirmala UI", 10),
-                     highlightthickness=1, highlightbackground=LINE, highlightcolor=READY, cursor="hand2")
-        names["menu"].config(bg=LINE, fg=INK, activebackground=READY, activeforeground=BACK, bd=0, font=("Nirmala UI", 10))
-        names.pack(side="left")
+        self.choices(papers, self.languages, [own for _, own in paper.LANGUAGES.values()], self.switch_language).pack(side="left")
+        self.update = self.button(bottom, "", lambda: webbrowser.open(f"{about.PAGE}/releases/latest"))
+        self.button(bottom, "Settings", self.open_settings).pack(side="left")
+        self.button(bottom, "Quit", self.close).pack(side="left", padx=(self.px(8), 0))
+
+    def build_settings(self):
+        """Takes the place of the keys, so the globe stays in view to show what the microphone hears."""
+        self.settings = side = tk.Frame(self.top, bg=BACK)
+        self.label(side, "Settings", 26, weight="bold").pack(anchor="w", pady=(0, self.px(14)))
+        self.label(side, "Microphone", 11, weight="bold").pack(anchor="w", pady=(0, self.px(4)))
+        self.mic = tk.StringVar(self.top)
+        self.mics = self.choices(side, self.mic, [WINDOWS_MIC], None)
+        self.mics.config(width=30, anchor="w")
+        self.mics["menu"].config(postcommand=self.list_microphones)
+        self.mics.pack(anchor="w")
+        self.button(side, "Try it", self.try_microphone).pack(anchor="w", pady=(self.px(8), self.px(18)))
         self.aloud = tk.BooleanVar(self.top, os.environ.get("BOLO_VOICE", "").lower() != "off")
-        tk.Checkbutton(bottom, text="Talk back to me", variable=self.aloud, command=self.switch_voice, bg=BACK, fg=INK,
-                       selectcolor=LINE, activebackground=BACK, activeforeground=INK, font=("Nirmala UI", 10), bd=0,
-                       highlightthickness=1, highlightbackground=BACK, highlightcolor=READY).pack(anchor="w", pady=(0, self.px(8)))
-        self.button(bottom, "Names and contacts", self.edit_names).pack(side="left")
-        self.button(bottom, "Sarvam key", self.ask_key).pack(side="left", padx=(self.px(8), 0))
+        self.tick_box(side, "Talk back to me", self.aloud, self.switch_voice)
+        self.at_start = tk.BooleanVar(self.top)
+        self.tick_box(side, "Start with Windows", self.at_start, self.switch_start)
+        for text, command in (("Names and contacts", self.edit_names), ("Sarvam key", self.ask_key), ("Report a problem", self.report)):
+            self.button(side, text, command).pack(anchor="w", pady=(self.px(10), 0))
+        self.button(side, "Back", self.close_settings).pack(side="bottom", anchor="w")
+        self.label(side, f"Bolo {about.VERSION}", 10, FAINT).pack(side="bottom", anchor="w", pady=self.px(10))
+
+    def open_settings(self):
+        chosen = os.environ.get("BOLO_MIC")
+        self.mic.set(chosen or WINDOWS_MIC)
+        self.at_start.set(win.starts_with_windows())
+        self.settings.config(width=self.side.winfo_width(), height=self.side.winfo_height())
+        self.settings.pack_propagate(False)  # so the globe doesn't jump
+        self.side.grid_remove()
+        self.settings.grid(row=0, column=0, sticky="ns", padx=(self.px(28), 0), pady=self.px(24))
+        self.mics.focus_set()
+
+    def close_settings(self):
+        self.settings.grid_remove()
+        self.side.grid()
+        self.line.focus_set()
+
+    def list_microphones(self):
+        """Fresh every time, because headsets come and go."""
+        menu = self.mics["menu"]
+        menu.delete(0, "end")
+        for name in ("", *recorder.microphones()):
+            menu.add_command(label=name or WINDOWS_MIC, command=lambda name=name: self.choose_microphone(name))
+
+    def choose_microphone(self, name):
+        self.mic.set(name or WINDOWS_MIC)
+        self.save("BOLO_MIC", name)
+        self.try_microphone()
+
+    def try_microphone(self):
+        if self.state not in ("listening", "thinking", "working"):
+            threading.Thread(target=recorder.try_out, daemon=True).start()
+
+    def switch_start(self):
+        try:
+            win.start_with_windows(self.at_start.get())
+        except OSError as error:
+            self.add(f"Windows didn't let me change that: {error.strerror}", "problem")
+
+    def report(self):
+        try:
+            os.startfile(about.log_file())
+        except OSError as error:
+            self.add(f"I couldn't open the log: {error.strerror}", "problem")
+            return
+        webbrowser.open(f"{about.PAGE}/issues/new")
+        self.add(REPORT, "say")
 
     def build_globe(self, stop):
         middle = tk.Frame(self.top, bg=BACK)
         middle.grid(row=0, column=1, sticky="nsew", pady=self.px(24))
         self.sky = tk.Canvas(middle, bg=BACK, highlightthickness=0, width=self.px(300), height=self.px(300))
         self.sky.pack(fill="both", expand=True)
+        self.sky.bind("<Configure>", lambda _: setattr(self, "drawn", ""))  # another size needs another picture
         self.points = [(*point, self.sky.create_text(0, 0, text=LETTERS[i % len(LETTERS)], font=("Nirmala UI", 9 + i % 3 * 2)))
                        for i, point in enumerate(globe())]
         self.word = self.label(middle, "Ready", 22, weight="bold")
@@ -315,14 +412,17 @@ class Window:
         """Draw the next moment. `level` is how loud the user speaks, 0 to 1."""
         if self.state in ("done", "say", "problem") and time.monotonic() - self.since > RESULT_SECONDS:
             self.add("", "ready")
+        if self.is_minimized():
+            return
         busy = self.state in ("listening", "thinking", "working")
         self.stopper.config(state="normal" if busy else "disabled")
+        if about.newer and not self.update.winfo_manager():
+            self.update.config(text=f"Get Bolo {about.newer}")
+            self.update.pack(anchor="w", pady=(0, self.px(10)), before=self.papers)
         self.cost.config(text=f"About ₹{api.spent:.2f} of Sarvam credit used since you started Bolo")
         self.waited += seconds
         if not busy and (self.waited < 0.1 or win.user32.GetForegroundWindow() != self.handle) and self.drawn == self.state:
             return  # nothing is happening, so save the battery: slower in front, still behind other windows
-        if self.is_minimized():
-            return
         seconds, self.waited, self.drawn = self.waited, 0.0, self.state
         self.swell += (max(level if self.state == "listening" else 0, 0.0) - self.swell) * 0.35
         self.turn += seconds * {"thinking": 2.4, "working": 1.2, "listening": 0.5}.get(self.state, 0.22)

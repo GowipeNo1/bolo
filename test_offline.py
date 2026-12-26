@@ -17,6 +17,7 @@ from types import SimpleNamespace as Reply
 import httpx
 from sarvamai.core.api_error import ApiError
 
+import about
 import api
 import apps
 import bolo
@@ -747,6 +748,8 @@ def test_looking_and_acting():
     win.confirm = lambda question, window: True
     ui.selected, page["text"] = lambda: "", "Meeting notes"
     assert len(work((1, "press backspace"), (2, 'done "x"'))[1]) == 1, "one letter is no loss"
+    ui.focused, page["text"] = lambda: FIELD._replace(kind="document", read_only=True), "https://example.com/"
+    assert len(work((1, 'type "Milk"'), (2, 'done "x"'))[1]) == 1, "a web page is no document of the user, and its address no text"
     win.program = lambda window: "practice"
     # opening things; what comes after a click must wait for a fresh look
     win.front, win.wait_for_new = lambda: now["window"], lambda before: now.update(window=30) or True
@@ -999,11 +1002,62 @@ def test_recording():
 
     assert record(2) == (b"sound", "Listening…", [(0, 2)])
     assert record(0.1)[0] is None and "Too short" in record(0.1)[1]
-    sound, text, pieces = record(40)
-    assert sound == b"sound" and "let go" in text.lower() and pieces == [(0, 29)], "at the limit it says so, and keeps what it heard"
-    assert record(40, escape=5)[:2] == record(40, escape=35)[:2] == (None, "Cancelled."), "Esc also counts after the limit"
+    sound, text, pieces = record(14)
+    assert sound == b"sound" and text == "Listening…" and pieces == [(0, 14)]
+    sound, text, pieces = record(70)
+    assert sound == [5, 5, 5] and text == "Listening… 1:10. Let go to finish.", "a long hold goes on, in pieces"
+    assert max(end - start for start, end in pieces) < 28.2 and pieces[-1][1] == 70
+    assert all(abs(a[1] - b[0]) < 0.1 for a, b in zip(pieces, pieces[1:])), "nothing is missing"
+    sound, text, pieces = record(400)
+    assert 300 <= pieces[-1][1] < 301 and "let go" in text.lower(), "at the limit it says so, and keeps what it heard"
+    assert record(40, escape=5)[:2] == record(40, escape=35)[:2] == (None, "Cancelled."), "Esc cancels at any time"
+    assert record(320, escape=310)[:2] == (None, "Cancelled."), "also after the limit"
+    assert len(record(60, also=[1])[0]) == 3, "a click while the key is held is no shortcut"
+    pretend_microphone(lambda now: {bolo.VK_TYPE} if now < 60 else set(), lambda now: 0.6 if now < 5 else 0.0)
+    assert len(recorder.record(bolo.VK_TYPE, "x", "Right Ctrl", send=len)) == 4, "whoever holds the key may think for a while"
+    pretend_microphone(lambda now: {bolo.VK_TYPE} if now < 40 else set())
+    assert recorder.record(bolo.VK_TYPE, "x", "Right Ctrl") == b"sound", "the speech test wants one recording"
     assert record(0.1, also=[0x43])[:2] == (None, "Ready."), "Ctrl+C with the right Ctrl key is not a tap"
     win.stop.clear()
+
+
+def test_choosing_a_microphone():
+    plugged, said = ["Microphone (ManyCam Virtual Mic", "Headset (Buds)"], []
+    recorder.microphones, recorder.mci = lambda: plugged, said.append
+    recorder.default_microphone = lambda: plugged[0]
+    before = os.environ.pop("BOLO_MIC", None)
+    assert recorder.microphone() == plugged[0] and recorder.missing() is None
+    recorder.start("bolo")
+    assert not any("input" in line for line in said), "Windows decides until the user does"
+    os.environ["BOLO_MIC"] = "Headset (Buds)"
+    said.clear(), recorder.start("bolo")
+    assert "set bolo input 1" in said and said[-1] == "record bolo" and recorder.microphone() == "Headset (Buds)"
+    plugged.insert(0, "Webcam")
+    said.clear(), recorder.start("bolo")
+    assert "set bolo input 2" in said, "it goes by the name, because the numbers change"
+    del plugged[2]
+    said.clear(), recorder.start("bolo")
+    assert not any("input" in line for line in said) and recorder.microphone() == "Webcam" and recorder.missing() == "Headset (Buds)"
+    shown, *_ = pretend_microphone(lambda now: {bolo.VK_TYPE} if now % 10 < 2 else set())
+    recorder.record(bolo.VK_TYPE, "Listening…", "Right Ctrl", send=len)
+    assert "Headset (Buds)" in shown[0] and "Webcam" in shown[0], "it says which one it uses instead"
+    plugged.append("Headset (Buds)")
+    assert recorder.missing() is None and "Headset (Buds)" in recorder.no_sound()
+
+    for loud, result in ((0.5, "hear you"), (0.0, "no sound")):
+        shown, _, running = pretend_microphone(lambda now: set(), lambda now, loud=loud: loud)
+        recorder.try_out()
+        assert result in shown[-1] and not running, "trying it out leaves nothing behind"
+    pretend_microphone(lambda now: set())
+
+    def in_use(name):
+        raise OSError("Sound: in use")
+
+    recorder.start = in_use
+    recorder.try_out()
+    del os.environ["BOLO_MIC"]
+    if before is not None:
+        os.environ["BOLO_MIC"] = before
 
 
 def test_hands_free():
@@ -1418,7 +1472,7 @@ def test_first_key():
 
 def test_when_sarvam_is_busy():
     busy, waited = api.TooManyRequestsError.__new__(api.TooManyRequestsError), []
-    api.time, clock = Reply(sleep=waited.append), api.time
+    api.pause = lambda seconds: waited.append(seconds)
     api.client = Sarvam(replies=["ok"])
     answer, left = api.client.chat.completions_v2, [2]
 
@@ -1436,7 +1490,135 @@ def test_when_sarvam_is_busy():
         raise AssertionError("it never gives up")
     except api.TooManyRequestsError:
         assert left[0] == 95
-    api.time = clock
+
+
+def test_without_internet():
+    shown, waited, left, sent = [], [], [3], []
+    overlay.update = lambda text, state: shown.append(text)
+
+    def transcribe(**options):
+        sent.append(options["file"][1])
+        if left[0]:
+            left[0] -= 1
+            raise problem
+        return Reply(text="I said this.", transcript="I said this.", language_code="en-IN")
+
+    api.client = Reply(dictate=Reply(transcribe=transcribe), speech_to_text=Reply(transcribe=transcribe))
+    api.pause = lambda seconds: waited.append(seconds)
+    problem, sound = httpx.ConnectError("no route"), recording()
+    assert api.dictate(sound, []) == "I said this." and sent == [sound] * 4, "what was said isn't lost"
+    assert "kept" in shown[-1] and len(waited) == 3
+    left[0] = 1
+    assert api.hear(sound, [])[0] == "I said this."
+    left[0] = 999
+    waited.clear()
+    try:
+        api.dictate(sound, [])
+        raise AssertionError("it never gives up")
+    except httpx.ConnectError:
+        assert 45 < sum(waited) < 90, "about a minute"
+    waited.clear()
+    problem = httpx.ReadTimeout("slow")
+    try:
+        api.dictate(sound, [])
+        raise AssertionError("it waited long enough already")
+    except httpx.ReadTimeout:
+        assert not waited
+    api.pause, problem, left[0], before = lambda seconds: True, httpx.ConnectError("x"), 999, len(sent)
+    try:
+        api.dictate(sound, [])
+        raise AssertionError("Esc ends it")
+    except httpx.ConnectError:
+        assert len(sent) == before + 1
+
+    def esc_meanwhile(**options):
+        sent.append(1), win.stop.set(), bolo.turn()  # it is over before this attempt fails
+        raise httpx.ConnectError("x")
+
+    api.client.dictate.transcribe, api.pause, bolo.listen = esc_meanwhile, lambda seconds: False, lambda: False
+    before = len(sent)
+    shown.clear()
+    try:
+        api.dictate(sound, [])
+        raise AssertionError("Esc ends it")
+    except httpx.ConnectError:
+        assert len(sent) == before + 1 and not shown, "also while it tries to connect"
+
+
+def test_log():
+    with tempfile.TemporaryDirectory() as folder:
+        api.home = lambda: Path(folder)
+        about.open_log()
+        try:
+            bolo.show, bolo.talk, bolo.earlier = lambda *_: None, lambda *_: None, bolo.deque(maxlen=3)
+            win.front, win.program, win.process_id, win.window_title = lambda: 1, lambda window: "chrome", lambda window: 0, lambda window: "Secret title"
+            win.user32, apps.start, apps.people = Reply(GetForegroundWindow=lambda: 1), lambda *_: None, dict
+            apps.installed, win.window_class, win.is_held = lambda: INSTALLED, lambda window: "x", lambda vk: False
+            api.client = Sarvam(replies=["open word", 'say "Private answer"'])
+            bolo.handle(bolo.VK_DO, 1, "open my private diary in word please now")
+            bolo.handle(bolo.VK_DO, 1, "private question about something")
+            bolo.write = lambda text, window: ("done", text)
+            api.dictate = lambda *_, **__: "private dictation"
+            bolo.handle(bolo.VK_TYPE, 1, recording())
+            bolo.listen = lambda: False
+            bolo.recorded.append((bolo.VK_DO, 1, "private request that fails"))
+            api.client = Sarvam()
+            bolo.turn()  # there is no answer left, so this breaks
+            text = about.log_file().read_text(encoding="utf-8")
+            assert "open" in text and "F9" in text and "Right Ctrl" in text and "IndexError" in text and "test_offline.py" in text, text
+            assert not [word for word in ("private", "Private", "diary", "Secret", "word") if word in text], text
+        finally:
+            about.close_log()
+
+
+def test_new_version():
+    answers = {"v1.2": True, "v1.0": False, "v0.9": False, "1.10.1": True, "nonsense": False}
+    about.VERSION = "1.0"
+    for tag, newer in answers.items():
+        about.httpx = Reply(get=lambda *_, **__: Reply(status_code=200, json=lambda tag=tag: {"tag_name": tag}), HTTPError=httpx.HTTPError)
+        about.newer = ""
+        about.look_for_newer()
+        assert bool(about.newer) == newer, tag
+    for status, page in ((404, "{}"), (200, "<html>")):
+        about.httpx, about.newer = Reply(get=lambda *_, **__: httpx.Response(status, text=page), HTTPError=httpx.HTTPError), ""
+        about.look_for_newer()
+        assert not about.newer, "no release yet, or a login page of a hotel"
+
+    def offline(*_, **__):
+        raise httpx.ConnectError("x")
+
+    about.httpx = Reply(get=offline, HTTPError=httpx.HTTPError)
+    about.look_for_newer()
+    assert not about.newer, "no internet is no reason to complain"
+
+
+def test_start_with_windows():
+    win.AT_START = r"Software\BoloTest"
+    try:
+        assert not win.starts_with_windows()
+        win.start_with_windows(True)
+        assert win.starts_with_windows()
+        with win.winreg.OpenKey(win.winreg.HKEY_CURRENT_USER, win.AT_START) as key:
+            command = win.winreg.QueryValueEx(key, "Bolo")[0]
+        assert command.startswith('"') and command.endswith("--quiet") and "bolo" in command.lower()
+        win.start_with_windows(False), win.start_with_windows(False)
+        assert not win.starts_with_windows()
+    finally:
+        win.winreg.DeleteKey(win.winreg.HKEY_CURRENT_USER, win.AT_START)
+
+
+def test_starting_twice():
+    names = win.RUNNING, win.OPEN, win.QUIT
+    win.RUNNING, win.OPEN, win.QUIT = (f"{name}Test" for name in names)
+    assert win.only_copy() and not win.asked_to(win.OPEN)
+    first = win.only_copy.handle
+    assert not win.only_copy() and win.asked_to(win.OPEN), "the first one is asked to show itself"
+    assert not win.asked_to(win.OPEN), "once"
+    win.kernel32.CloseHandle(win.only_copy.handle)
+    began = time.monotonic()
+    assert not win.quit_other(0.3) and time.monotonic() - began < 2 and win.asked_to(win.QUIT), "it doesn't wait forever"
+    win.kernel32.CloseHandle(first)
+    assert win.quit_other(0.3), "nothing runs any more"
 
 
 def test_errors_in_plain_words():
@@ -1457,8 +1639,8 @@ if __name__ == "__main__":
         raise AssertionError("an offline test must never touch the real mouse, keyboard, programs or web")
 
     win.send = win.move_mouse = win.confirm = os.startfile = apps.webbrowser.open = locked
-    ui._text_pattern = lambda: None  # and must not read the field that the user is in
-    modules = (api, apps, bolo, instant, os, overlay, paper, recorder, screen, ui, win)
+    ui._text_pattern = ui.focused = lambda: None  # and must not read the field that the user is in
+    modules = (about, api, apps, bolo, instant, os, overlay, paper, recorder, screen, ui, win)
     real = {(module, name): getattr(module, name) for module in modules for name in dir(module) if name != "__file__"}
     for name, test in list(globals().items()):
         if name.startswith("test_"):

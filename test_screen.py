@@ -401,6 +401,49 @@ def check_window():
     own.aloud.set(True), own.switch_voice()
     api.save_setting = with_real
     assert saved == [("BOLO_VOICE", "on")] and not own.text.get("1.0", "end").strip()
+    mics, tried, with_real = ["Headset", "Webcam"], [], (window.recorder.microphones, window.recorder.try_out, api.save_setting, win.starts_with_windows, win.start_with_windows)
+    window.recorder.microphones, window.recorder.try_out = lambda: mics, lambda: tried.append(1)
+    api.save_setting = lambda *setting: saved.append(setting)
+    win.starts_with_windows, win.start_with_windows = lambda: True, lambda on: saved.append(("start", on))
+    globe = own.sky.winfo_rootx()
+    own.open_settings()
+    root.update()
+    assert own.mics.winfo_viewable() and not own.papers.winfo_viewable() and own.at_start.get(), "settings take the place of the keys"
+    assert abs(own.sky.winfo_rootx() - globe) < 3 and own.sky.winfo_viewable(), "and the globe stays where it is"
+    for part in own.settings.winfo_children():
+        assert part.winfo_y() + part.winfo_height() <= own.settings.winfo_height() and part.winfo_width() <= own.settings.winfo_width(), "all of it fits"
+    own.list_microphones()
+    menu = own.mics["menu"]
+    assert [menu.entrycget(i, "label") for i in range(3)] == [window.WINDOWS_MIC, "Headset", "Webcam"]
+    mics.append("Earbuds"), own.list_microphones()
+    assert menu.index("end") == 3, "one that was just plugged in"
+    menu.invoke(1)
+    time.sleep(0.2)
+    assert saved[-1] == ("BOLO_MIC", "Headset") and own.mic.get() == "Headset" and tried == [1], "choosing one tries it out"
+    menu.invoke(0)
+    assert saved[-1] == ("BOLO_MIC", "") and own.mic.get() == window.WINDOWS_MIC
+    own.at_start.set(False), own.switch_start()
+    assert saved[-1] == ("start", False)
+    own.close_settings()
+    root.update()
+    assert own.papers.winfo_viewable() and not own.mics.winfo_viewable()
+    window.recorder.microphones, window.recorder.try_out, api.save_setting, win.starts_with_windows, win.start_with_windows = with_real
+    assert not own.update.winfo_manager()
+    window.about.newer = "1.1"
+    own.tick(0.04, 0.0)
+    root.update()
+    assert own.update.winfo_viewable() and own.update.cget("text") == "Get Bolo 1.1"
+    bottom = own.side.winfo_children()[-1]
+    above = own.side.winfo_children()[-2]
+    assert above.winfo_y() + above.winfo_height() <= bottom.winfo_y(), "there is room for it"
+    window.about.newer = ""
+    api.load_key = lambda: "there is one"
+    own.hide()
+    assert own.is_minimized(), "the X leaves the island"
+    own.reopen()
+    root.update()
+    assert not own.is_minimized() and own.top.winfo_viewable()
+    api.load_key = with_key
     under = win.behind(own.handle)
     assert under is None or under != own.handle and win.process_id(under) != win.process_id(own.handle)
     own.add("", "ready")
@@ -408,6 +451,28 @@ def check_window():
     drawn = own.turn
     own.tick(0.04, 0.0)
     assert own.turn == drawn, "it rests while nothing happens"
+    root.destroy()
+
+    api.load_key, root = lambda: "there is one", tkinter.Tk()
+    root.withdraw()
+    in_front = win.user32.GetForegroundWindow()
+    own = window.Window(root, root.winfo_fpixels("1i") / 96, asked.append, lambda: None, root.destroy, hidden=True)
+    root.update()
+    assert own.is_minimized() and win.user32.GetForegroundWindow() == in_front, "started with Windows, it only shows the island"
+    handle, own.handle = own.handle, 0  # as if another window stayed in front
+    own.reopen()
+    for _ in range(3):
+        own.tick(1, 0.0)
+        root.update()
+    left, top, right, bottom = own.sky.bbox("all")
+    assert min(right - left, bottom - top) > own.px(150), "the globe is drawn in its full size"
+    own.handle = handle
+    assert own.top.winfo_viewable() and win.user32.GetAncestor(own.top.winfo_id(), 2) == own.handle, "it is still the same window"
+    api.load_key, closed = lambda: "", []
+    own.close = lambda: closed.append(1)
+    own.hide()
+    assert closed == [1], "without a key, the X quits"
+    api.load_key = with_key
     root.destroy()
 
 

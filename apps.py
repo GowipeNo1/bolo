@@ -1,6 +1,7 @@
 """What Bolo can open: apps, sites, searches and ready-filled links. Nothing in here sends anything."""
 import difflib
 import functools
+import math
 import os
 import re
 import time
@@ -58,6 +59,9 @@ BLOCKED = re.compile(
     r"|task scheduler|computer management|\bpolicy\b|system configuration|memory diagnostic|disk clean|remote desktop"
     r"|firewall", re.I)
 LONGEST_LINK = 2000  # Windows cuts longer ones
+FRESH = 60  # seconds before the Start menu is worth reading again for an app that wasn't in it
+
+read_at = math.inf  # when it was read
 
 Person = namedtuple("Person", "name phone email")
 
@@ -73,6 +77,8 @@ def clean(name):
 @functools.cache
 def installed():
     """{name: how to start it} for everything in the Start menu. Takes about a second, once."""
+    global read_at
+    read_at = time.monotonic()
     try:
         folder = comtypes.client.CreateObject("Shell.Application", dynamic=True).NameSpace("shell:AppsFolder")
         items = folder.Items()
@@ -83,7 +89,16 @@ def installed():
 
 
 def find(name):
-    """The Start menu entry the user most likely means, or None."""
+    """The Start menu entry the user most likely means, or None. An app can be newer than this run of Bolo."""
+    if entry := best(name):
+        return entry
+    if time.monotonic() - read_at < FRESH:
+        return None
+    installed.cache_clear()
+    return best(name)
+
+
+def best(name):
     names, words = installed(), set(name.split())
     if name in names:
         return names[name]

@@ -5,7 +5,7 @@ Hold F8 and speak         -> the same, in English, whatever language you speak.
 Hold F9 and speak         -> it does what you asked: write, search, open, message, or work in the current window.
                              It sends Sarvam a picture of that window only when it needs to see it.
 Tap a key twice instead    -> it keeps listening without the key, until you tap it once more.
-Esc stops it. Closing Bolo's window quits, and so does Ctrl+C in a terminal.
+Esc stops it. Closing Bolo's window leaves its island at the top of the screen. Quit ends Bolo, and so does Ctrl+C in a terminal.
 """
 import ast
 import operator
@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 from collections import deque
@@ -21,6 +22,7 @@ from functools import partial
 from itertools import cycle
 from pathlib import Path
 
+import about
 import api
 import apps
 import instant
@@ -536,6 +538,7 @@ def carry_out(request, window):
     commands = instant.match(request, win.program(window)) or stay(plan(request, window), request, window)
     if commands == [("edit",)] and not ui.selected():
         commands = [("look",)]  # nothing is selected, so they mean what the window shows
+    about.log.info("steps: %s", " ".join(command[0] for command in commands))
     text = planned = ", ".join(" ".join(map(str, command)) for command in commands if command != ("look",))
     show(text or "look", "working")
     state, opened, kind = "done", False, ""
@@ -599,6 +602,7 @@ def handle(vk, window, wav):
     if isinstance(wav, Path):
         state, text, language = paper.explain(wav, sarvam)
         show(text, state)
+        about.log.info("paper: %s, %.1f s", state, time.monotonic() - start)
         if state == "say":
             talk(text.splitlines()[0], language)
         return
@@ -636,6 +640,7 @@ def handle(vk, window, wav):
     if not request:
         state, text = "problem", "I heard nothing."
     show(text, state)
+    about.log.info("%s: %s, %.1f s", KEYS[vk], state, time.monotonic() - start)
     print(f"  {time.monotonic() - start:.1f}s, about ₹{api.spent - before:.2f}")
     if vk == VK_DO and request:
         talk(text if reply is None else reply, language)
@@ -645,6 +650,7 @@ def turn():
     """Listen once, then carry out the oldest request."""
     if win.stop.is_set():  # Esc also ends what is being said
         hush()
+        api.stops += 1
     win.stop.clear()
     try:
         listen()
@@ -652,9 +658,11 @@ def turn():
             handle(*recorded.popleft())
     except screen.Stopped as stopped:
         win.stop.set()
+        about.log.info("stopped")
         show(str(stopped), "problem")
     except Exception as error:  # keep the app alive; one failed request is not fatal
         show(api.explain(error), "problem")
+        about.failed(error)
         print(f"  ({type(error).__name__}: {getattr(error, 'body', None) or error})")
     if win.stop.is_set():
         recorded.clear()  # stopping stops everything, also what is still waiting
@@ -676,10 +684,17 @@ def main():
         sys.stdout.reconfigure(encoding="utf-8")
     else:  # started without a terminal
         sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    if "--quit" in sys.argv:  # from the installer
+        win.quit_other()
+        return
     if not win.only_copy():
-        raise SystemExit("Bolo is already running in another window.")
+        print("Bolo is already running, so I opened its window.")
+        return
     print(__doc__)
-    if overlay.start(typed):
+    about.open_log()
+    about.log.info("Bolo %s on Windows %s", about.VERSION, sys.getwindowsversion().build)
+    threading.excepthook = lambda problem: about.failed(problem.exc_value)
+    if overlay.start(typed, hidden="--quiet" in sys.argv):
         while not os.environ.get("SARVAM_API_KEY"):  # the window asks for it
             if overlay.closed.wait(0.2):
                 finish()
@@ -690,6 +705,7 @@ def main():
         if not win.user32.RegisterHotKey(None, vk, 0x4000, vk):
             show(f"Another program also uses F{vk - 0x6F}, so both will react to it.", "problem")
     apps.installed()
+    threading.Thread(target=about.look_for_newer, daemon=True).start()
     win.watch_for_stop(LABELS)
     show("Ready. Hold Right Ctrl to write, F8 to write in English, F9 to ask.", "ready")
     while not overlay.closed.is_set():

@@ -478,7 +478,7 @@ def old_text(command, own):
 
     `own` is a text that Bolo wrote itself.
     """
-    if command[0] != "type" and command not in ERASES or not (field := ui.focused()) or field.kind != "document" or field.password:
+    if command[0] != "type" and command not in ERASES or not (field := ui.focused()) or field.kind != "document" or field.password or field.read_only:
         return "", False
     if (text := ui.written()) == own:
         return "", False

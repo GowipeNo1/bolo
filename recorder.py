@@ -1,8 +1,9 @@
 """The microphone: records while a talk key is held, or hands-free after two quick taps on it.
 
-Sarvam takes 30 seconds at a time, so hands-free cuts at a pause in the speech and hands over each piece at once.
+Sarvam takes 30 seconds at a time, so longer speech is cut at a pause, and each piece is handed over at once.
 """
 import ctypes
+import os
 import tempfile
 import time
 from concurrent.futures import Future
@@ -13,15 +14,18 @@ import win
 from overlay import show
 
 MIN_SECONDS = 0.4  # shorter is a tap
-MAX_SECONDS = 29  # Sarvam's simple speech request allows 30s
+MAX_SECONDS = 29  # in one recording. Sarvam's simple speech request allows 30s
 SECOND_TAP = 0.4  # how quickly the second tap must follow
 LONG_PRESS = 1.5  # from the first tap. A second press beyond it is a normal hold after a slip, and letting go ends it
 CUT_AFTER, CUT_AT_ONCE = 15, 28  # seconds: from here on a pause ends a piece, and here it ends without one
 PAUSE, LONG_SILENCE, LONGEST = 0.4, 20, 300  # seconds: between words, before hands-free stops by itself, and at most
+TRY_SECONDS, HEARD = 4, 0.05  # to try a microphone, and how loud it must be on the scale of loudness()
 QUIET = 0.35  # of the loudest so far counts as a pause. On the scale of loudness(), where speech is about 0.5
 # With any other key or mouse button, Right Ctrl was a shortcut and not a tap. Left out: Esc, and what Right Ctrl itself reports.
 OTHER_KEYS = set(range(1, 0xFF)) - {win.VK_ESCAPE, 0x11, 0xA2, 0xA3}
 SOUND = Path(tempfile.gettempdir()) / "bolo-heard.wav"
+
+told = None  # the missing microphone that the user already knows about
 
 winmm = ctypes.WinDLL("winmm")
 winmm.mciSendStringW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_void_p]
@@ -35,23 +39,47 @@ def mci(command):
         raise OSError(f"Sound: {text.value}")
 
 
-def microphone():
-    """The name of the microphone Windows records from, or None."""
-    number, flags = ctypes.c_uint(0xFFFFFFFF), ctypes.c_uint(0)
-    winmm.waveInMessage(ctypes.c_void_p(-1), 0x2015, ctypes.byref(number), ctypes.byref(flags))  # which one is preferred
-    about = (ctypes.c_ubyte * 80)()  # WAVEINCAPSW: 8 bytes, then the name in 32 letters
-    if number.value == 0xFFFFFFFF or winmm.waveInGetDevCapsW(ctypes.c_size_t(number.value), about, 80):
+def name_of(number):
+    """What Windows calls a microphone, in at most 31 letters, or None."""
+    about = (ctypes.c_ubyte * 80)()  # WAVEINCAPSW: 8 bytes, then the name
+    if winmm.waveInGetDevCapsW(ctypes.c_size_t(number), about, 80):
         return None
     return bytes(about)[8:72].decode("utf-16-le").partition("\0")[0]
 
 
+def microphones():
+    """The names of all that are connected. The place in this list is the number that recording needs."""
+    return [name_of(number) or "" for number in range(winmm.waveInGetNumDevs())]
+
+
+def default_microphone():
+    number, flags = ctypes.c_uint(0xFFFFFFFF), ctypes.c_uint(0)
+    winmm.waveInMessage(ctypes.c_void_p(-1), 0x2015, ctypes.byref(number), ctypes.byref(flags))  # which one Windows prefers
+    return None if number.value == 0xFFFFFFFF else name_of(number.value)
+
+
+def missing():
+    """The microphone the user chose, when it isn't connected."""
+    chosen = os.environ.get("BOLO_MIC")
+    return chosen if chosen and chosen not in microphones() else None
+
+
+def microphone():
+    """The name of the one Bolo listens to, or None."""
+    chosen = os.environ.get("BOLO_MIC")
+    return chosen if chosen and not missing() else default_microphone()
+
+
 def no_sound():
-    return (f"I heard no sound from “{microphone() or 'your microphone'}”. If that is the wrong one, choose yours in Windows "
-            "Settings, System, Sound, Input. Or is it muted?")
+    return (f"I heard no sound from “{microphone() or 'your microphone'}”. Is it muted? If it is the wrong one, choose yours in "
+            "Bolo's Settings.")
 
 
 def start(name):
     mci(f"open new type waveaudio alias {name}")
+    chosen, connected = os.environ.get("BOLO_MIC"), microphones()
+    if chosen in connected:
+        mci(f"set {name} input {connected.index(chosen)}")
     mci(f"set {name} time format ms bitspersample 16 channels 1 samplespersec 16000 bytespersec 32000 alignment 2")
     mci(f"record {name}")
 
@@ -64,11 +92,11 @@ def finish(name):
         return SOUND.read_bytes()
     finally:
         close(name)
+        SOUND.unlink(missing_ok=True)
 
 
 def close(name):
     winmm.mciSendStringW(f"close {name}", None, 0, None)  # an error only means it wasn't open
-    SOUND.unlink(missing_ok=True)
 
 
 def loudness(name):
@@ -76,6 +104,32 @@ def loudness(name):
     answer = ctypes.create_unicode_buffer(32)
     winmm.mciSendStringW(f"status {name} level", answer, 32, None)
     return min(1.0, (abs(int(answer.value or 0)) / 32767) ** 0.5 * 1.5)
+
+
+def try_out():
+    """Listen for a moment, so the user sees whether the microphone hears them. Nothing is kept or sent."""
+    loudest = 0.0
+    try:
+        start("trying")
+        end = time.monotonic() + TRY_SECONDS
+        show(f"Say something. I'm listening to “{microphone() or 'your microphone'}”…", "listening")
+        while time.monotonic() < end and not win.stop.is_set():
+            overlay.level = loudness("trying")
+            loudest = max(loudest, overlay.level)
+            time.sleep(0.02)
+        show("I hear you." if loudest > HEARD else no_sound(), "done" if loudest > HEARD else "problem")
+    except OSError as error:
+        show(str(error), "problem")
+    finally:
+        overlay.level = 0.0
+        close("trying")
+
+
+def with_warning(label):
+    """The label, and once also that the chosen microphone is gone."""
+    global told
+    gone, known, told = missing(), told, missing()
+    return label if gone in (None, known) else f"{label} “{gone}” isn't connected, so I use “{microphone() or 'another one'}”."
 
 
 def let_go(vk):
@@ -105,22 +159,30 @@ def tapped_again(vk):
 
 
 def record(vk, label, key_name, may_go_on=lambda: True, send=None):
-    """A WAV for what was said while the key was held. After two taps, a list with what `send(wav)` returned for each piece.
+    """A WAV for what was said while the key was held. After two taps, or a long hold, a list with what `send(wav)` returned
+    for each piece. Without `send` there are no pieces, and it ends at MAX_SECONDS.
 
     None for a single tap, Esc, or when `may_go_on()` forbids it. It is asked before each piece is sent.
     """
+    label = with_warning(label)
     try:
         start("bolo")
         began, shortcut = time.monotonic(), False
         show(label, "listening")
-        while win.is_held(vk) and not win.stop.is_set() and time.monotonic() - began < MAX_SECONDS:
+        while win.is_held(vk) and not win.stop.is_set() and time.monotonic() - began < (CUT_AFTER if send else MAX_SECONDS):
             overlay.level = loudness("bolo")
             shortcut = shortcut or is_shortcut(vk)
             time.sleep(0.01)
         seconds = time.monotonic() - began
-        if seconds < MIN_SECONDS and send and not shortcut and not win.stop.is_set() and tapped_again(vk):
-            pieces = hands_free(vk, label, key_name, may_go_on, send, began)
+        tapped = seconds < MIN_SECONDS and send and not shortcut and not win.stop.is_set() and tapped_again(vk)
+        if tapped or send and win.is_held(vk) and not win.stop.is_set():
+            pieces = hands_free(vk, label, key_name, may_go_on, send, began, tapped)
+            if pieces and not tapped and win.is_held(vk):
+                show(f"I can only listen for {LONGEST // 60} minutes. Let go, and I'll use what I heard.", "listening")
             let_go(vk)
+            if pieces and win.stop.is_set():
+                show("Cancelled.", "problem")
+                return None
             return pieces
         if win.is_held(vk) and not win.stop.is_set():
             show(f"I can only listen for {MAX_SECONDS} seconds. Let go, and I'll use what I heard.", "listening")
@@ -139,8 +201,11 @@ def record(vk, label, key_name, may_go_on=lambda: True, send=None):
         close("bolo")
 
 
-def hands_free(vk, label, key_name, may_go_on, send, began):
-    """Keep recording until the next tap, Esc, a long silence or the limit. The first piece is being recorded since `began`."""
+def hands_free(vk, label, key_name, may_go_on, send, began, tapped=True):
+    """Keep recording until the next tap, Esc, a long silence or the limit. The first piece is being recorded since `began`.
+
+    When it wasn't `tapped`, the key is being held, and letting go ends it.
+    """
     name, other, pieces = "bolo", "bolo2", []
     piece_began, spoke, released = began, time.monotonic(), None
     loudest, shown = 0.1, -1  # the start value keeps a quiet room from counting as speech
@@ -153,15 +218,15 @@ def hands_free(vk, label, key_name, may_go_on, send, began):
             if win.stop.is_set():
                 show("Cancelled.", "problem")
                 return None
-            if not released and is_shortcut(vk):
+            if tapped and not released and is_shortcut(vk):
                 show("Ready.", "ready")
                 return None
             if int(now - began) != shown:
                 shown = int(now - began)
-                overlay.update(f"{label} {shown // 60}:{shown % 60:02}. Tap {key_name} to finish.", "listening")
+                overlay.update(f"{label} {shown // 60}:{shown % 60:02}. {f'Tap {key_name}' if tapped else 'Let go'} to finish.", "listening")
             slipped = not released and not held and now - began > LONG_PRESS
             released = released or not held
-            ends = slipped or released and held or now - began > LONGEST or now - spoke > LONG_SILENCE
+            ends = slipped or released and held or now - began > LONGEST or tapped and now - spoke > LONG_SILENCE
             length = now - piece_began
             if ends or length > CUT_AT_ONCE or length > CUT_AFTER and now - spoke > PAUSE:
                 if not may_go_on():

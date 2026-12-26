@@ -28,7 +28,7 @@ class Island:
         self.is_minimized, self.is_in_front = is_minimized, is_in_front
         self.state, self.until, self.stays = "ready", 0.0, False
         self.size, self.goal, self.alpha, self.beat, self.placed = [0.0, 0.0], [0.0, 0.0], 0.0, 0.0, 0.0
-        self.covered = self.passes = self.shape = None
+        self.covered = self.passes = self.shape = self.drawn = None
         root.overrideredirect(True)
         root.attributes("-topmost", True, "-alpha", 0)
         root.geometry(f"{self.px(WIDTH)}x{self.px(HEIGHT)}")
@@ -100,11 +100,14 @@ class Island:
         share = 1 - math.exp(-14 * seconds)
         self.size = [size + (goal - size) * share for goal, size in zip(self.goal, self.size)] if moving else list(self.goal)
         alpha = 250 if seen else 0
-        self.alpha = alpha if abs(alpha - self.alpha) < 4 else self.alpha + (alpha - self.alpha) * share
-        user32.SetLayeredWindowAttributes(self.handle, 0, round(self.alpha), 2)
+        fading = self.alpha != alpha
+        if fading:
+            self.alpha = alpha if abs(alpha - self.alpha) < 4 else self.alpha + (alpha - self.alpha) * share
+            user32.SetLayeredWindowAttributes(self.handle, 0, round(self.alpha), 2)
         self.beat += seconds * (9 if busy else 0)
-        if self.alpha:
+        if self.alpha and (busy or moving or fading or self.drawn != self.state):  # Bolo runs all day, so at rest it draws nothing
             self.draw(level)
+            self.drawn = self.state
         return moving or self.alpha != alpha
 
     def draw(self, level):

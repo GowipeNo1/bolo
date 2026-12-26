@@ -65,7 +65,9 @@ You need Windows 10 (2004) or 11, [Python](https://www.python.org/downloads/) 3.
 
 1. Download this project and open its folder.
 2. Double-click **Start Bolo.cmd**. The first time, it installs the two packages in `requirements.txt`.
-3. Paste your Sarvam key. Bolo keeps it in a file named `.env`, only on your computer. Closing Bolo's window quits.
+3. Paste your Sarvam key. Bolo keeps it in a file named `.env`, only on your computer.
+
+Closing Bolo's window doesn't end it: the island stays at the top of the screen, and so do the keys. **Quit** ends it.
 
 Or from a terminal:
 
@@ -77,13 +79,17 @@ python -m pip install -r requirements.txt
 python bolo.py
 ```
 
-Two things are optional:
+Some things are optional, all under **Settings**:
 
+- **Your microphone.** Bolo listens to the one Windows uses, or to the one you choose here. **Try it** shows whether it hears you.
+- **Start with Windows.** Then only the island appears. It is off until you tick it.
 - **Your names.** Press **Names and contacts**, and `names.txt` opens. A name there is spelled right, and one with a phone
   number or email address can be messaged by name. Save the file, and Bolo knows it.
 - **It talks back.** After F9, Bolo says what it did, what it found or what is in the way, in a calm voice made by Sarvam's
   **Bulbul v4 Pro** (or Bulbul v4 Flash, when your account doesn't have Pro). It never reads your dictation or your messages
-  aloud. Esc or a talk key ends it. Untick **Talk back to me** for silence; it keeps that choice in `.env`.
+  aloud. Esc or a talk key ends it. Untick **Talk back to me** for silence.
+- **Report a problem.** Opens Bolo's log and a page to write to us. The log has times, kinds of steps and names of errors. It never
+  has what you said, wrote or saw, and it stays on your computer unless you send it.
 
 ## How it works
 
@@ -99,8 +105,9 @@ Two things are optional:
    them, and checks the result.
 7. For a paper, Sarvam's **Document AI** reads it and GLM 5.3 Flash retells it. Code copies the amounts and dates from the paper
    itself, and warns when the retelling has a number that isn't on it.
-8. Hands-free, Bolo cuts at your pauses, because Sarvam takes 30 seconds at a time, and puts the pieces back in order. It stops
-   by itself after 20 silent seconds or five minutes.
+8. When you talk for longer, Bolo cuts at your pauses, because Sarvam takes 30 seconds at a time, and puts the pieces back in
+   order. Hands-free stops by itself after 20 silent seconds. Five minutes are the most, held or hands-free.
+9. When Sarvam can't be reached, Bolo keeps what you said and tries again for about a minute. Esc ends that.
 
 | File | What is in it |
 |---|---|
@@ -111,7 +118,8 @@ Two things are optional:
 | `ui.py`, `win.py` | reading buttons and fields, the mouse, the keyboard and pictures, through Windows itself |
 | `recorder.py` | the microphone, held or hands-free |
 | `paper.py` | explains a bill, a letter or a notice, and checks the numbers |
-| `build.cmd` | makes `Bolo.exe`, which runs without Python and keeps the key and names in `%APPDATA%\Bolo` |
+| `about.py` | the version, the log, and the look for a newer version |
+| `build.cmd`, `setup.iss` | make `Bolo-Setup.exe`. Bolo then runs without Python and keeps the key, names and log in `%APPDATA%\Bolo` |
 | `window.py`, `island.py`, `overlay.py` | Bolo's window, its island, and what feeds them |
 | `api.py` | every Sarvam call, and what it costs |
 | `test_speech.py` | records 40 lines in your own voice once, then checks as often as you like what Bolo makes of them |
@@ -135,6 +143,9 @@ Everything below goes to Sarvam, and only while Bolo handles something you asked
   does go to Sarvam.
 - **Bolo's answers**, to be said aloud, unless you untick **Talk back to me**.
 - **A paper you ask it to explain**, after it showed you the price and you said yes. The file's name stays on your computer.
+
+Once at each start, Bolo asks GitHub which version is the latest. That request says nothing about you or what you do; GitHub sees
+your internet address, as every site does. Bolo shows a button when there is a newer one, and never installs anything by itself.
 
 Searches and links open in your browser, so those sites see them as usual.
 
@@ -177,7 +188,6 @@ Bolo's window shows what you have used since you started it.
 
 ## Limits
 
-- One recording can be up to 29 seconds.
 - Apps that don't tell Windows about their buttons still work, but Bolo then aims by the picture alone.
 - Windows doesn't let Bolo type into programs that run as administrator.
 - Some apps don't let it read what you selected, so "make this polite" can't work there.

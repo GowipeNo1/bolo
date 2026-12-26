@@ -15,6 +15,8 @@ import httpx
 from sarvamai import SarvamAI, TooManyRequestsError
 from sarvamai.core.api_error import ApiError
 
+import overlay
+import win
 from instant import same_letters
 
 PLANNER = "sarvam-105b"
@@ -28,11 +30,14 @@ VOICES = {"bn-IN", "en-IN", "gu-IN", "hi-IN", "kn-IN", "ml-IN", "mr-IN", "od-IN"
 
 READ_SECONDS = 120  # the longest to wait for a paper
 BUSY_PAUSES = (2, 4, 8)  # seconds to wait when Sarvam says there were too many requests
+OFFLINE_PAUSES = (1, 2, 4, 8, 15, 15, 15)  # and when it can't be reached, such as just after the computer woke up
 MOST_SPOKEN = 500  # letters of an answer that are said aloud
 
 client = None
 spent = 0.0  # rupees since Bolo started
+stops = 0  # how often the user stopped Bolo. What was asked before the last time isn't tried again
 later = ThreadPoolExecutor(4).submit  # runs a call in the background, so Esc works while Sarvam thinks
+pause = win.stop.wait  # sleeps, but not longer than until Esc. True when that came
 
 
 def home():
@@ -106,11 +111,29 @@ def measure(wav):
         return len(samples) / sound.getframerate(), max(max(samples, default=0), -min(samples, default=0))
 
 
+def patient(ask):
+    """The answer of a request to Sarvam. A busy moment, or a minute without internet, doesn't lose what the user said."""
+    busy, offline, before = iter(BUSY_PAUSES), iter(OFFLINE_PAUSES), stops
+    while True:
+        try:
+            return ask()
+        except TooManyRequestsError as error:
+            problem, seconds = error, next(busy, None)
+        except httpx.TransportError as error:
+            if isinstance(error, httpx.TimeoutException) and not isinstance(error, httpx.ConnectTimeout):
+                raise  # it has the request, and may still be busy with it
+            problem, seconds = error, next(offline, None)
+            if stops == before:
+                overlay.update("I can't reach Sarvam. I kept your request and will keep trying. Esc stops it.", "thinking")
+        if seconds is None or stops != before or pause(seconds):
+            raise problem
+
+
 def hear(wav, terms):
     """What was said, word for word, and the language, such as 'ta-IN'."""
-    result = client.speech_to_text.transcribe(
+    result = patient(lambda: client.speech_to_text.transcribe(
         file=("speech.wav", wav, "audio/wav"), model="saaras:v4", mode="codemix", language_code="unknown",
-        keyterms=terms[:50])
+        keyterms=terms[:50]))
     charge(measure(wav)[0] / 60 * HEAR_MINUTE)
     return same_letters((result.transcript or "").strip()), result.language_code
 
@@ -119,23 +142,16 @@ def dictate(wav, words, english=False):
     """Finished text: punctuated, without "um" and false starts, with the user's own words spelled right."""
     style = {"preset": "clean"} | ({"rules": "Translate the text into English."} if english else {})
     vocabulary = {"vocabulary": [{"word": word} for word in words[:1000]]} if words else {}
-    result = client.dictate.transcribe(
-        file=("speech.wav", wav, "audio/wav"), language_code="auto", mode="codemix", style=style, **vocabulary)
+    result = patient(lambda: client.dictate.transcribe(
+        file=("speech.wav", wav, "audio/wav"), language_code="auto", mode="codemix", style=style, **vocabulary))
     charge(measure(wav)[0] / 60 * DICTATE_MINUTE)
     return result.text.strip()
 
 
 def chat(model, system, user, **options):
-    for pause in (*BUSY_PAUSES, None):
-        try:
-            response = client.chat.completions_v2(
-                model=model, temperature=0, messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-                **options)
-            break
-        except TooManyRequestsError:  # a long task makes many requests, and shouldn't end because of one
-            if pause is None:
-                raise
-            time.sleep(pause)
+    response = patient(lambda: client.chat.completions_v2(
+        model=model, temperature=0, messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+        **options))
     if usage := response.usage:
         cached = (usage.prompt_tokens_details and usage.prompt_tokens_details.cached_tokens) or 0
         fresh_price, cached_price, reply_price = PER_MILLION[model]

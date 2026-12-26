@@ -4,10 +4,13 @@ import math
 import os
 import re
 import struct
+import sys
 import threading
 import time
+import winreg
 import zlib
 from ctypes import wintypes
+from pathlib import Path
 
 MAX_IMAGE_WIDTH = 1280
 TYPE_PAUSE = 0.015  # Freefall found that faster typing loses characters in Windows 11 Notepad
@@ -26,6 +29,8 @@ EXTENDED = {"up", "down", "left", "right", "pageup", "pagedown", "home", "end", 
 POINTER_SLACK = 12  # pixels; more than this means the user took the mouse
 QUESTION = "Bolo"  # title of the yes/no box
 DESKTOP = {"Progman", "WorkerW", "Shell_TrayWnd"}  # window classes
+RUNNING, OPEN, QUIT = "BoloVoice", "BoloOpen", "BoloQuit"  # how copies of Bolo find and reach each other
+AT_START = r"Software\Microsoft\Windows\CurrentVersion\Run"
 TOO_QUICK = 0.5  # seconds; nobody reads the question this fast, so it was a key meant for something else
 
 stop = threading.Event()  # set when the user presses Esc, or takes over while Bolo works in a window
@@ -56,7 +61,7 @@ declare(
     SetWindowDisplayAffinity=(INT, HWND, DWORD), SetWindowRgn=(INT, HWND, HANDLE, INT), MonitorFromWindow=(HANDLE, HWND, DWORD), GetMonitorInfoW=(INT, HANDLE, HANDLE),
     GetWindowRect=(INT, HWND, HANDLE), GetDC=(HANDLE, HWND), ReleaseDC=(INT, HWND, HANDLE), GetCursorPos=(INT, HANDLE),
     SetCursorPos=(INT, INT, INT), SendInput=(UINT, UINT, HANDLE, INT), GetAsyncKeyState=(ctypes.c_short, INT),
-    RegisterHotKey=(INT, HWND, INT, UINT, UINT), MessageBoxW=(INT, HWND, TEXT, TEXT, UINT))
+    AllowSetForegroundWindow=(INT, DWORD), RegisterHotKey=(INT, HWND, INT, UINT, UINT), MessageBoxW=(INT, HWND, TEXT, TEXT, UINT))
 declare(
     gdi32, CreateRoundRectRgn=(HANDLE, INT, INT, INT, INT, INT, INT), CreateCompatibleDC=(HANDLE, HANDLE), CreateCompatibleBitmap=(HANDLE, HANDLE, INT, INT),
     SelectObject=(HANDLE, HANDLE, HANDLE), SetStretchBltMode=(INT, HANDLE, INT),
@@ -66,7 +71,8 @@ declare(
 declare(dwmapi, DwmGetWindowAttribute=(INT, HWND, DWORD, HANDLE, DWORD), DwmSetWindowAttribute=(INT, HWND, DWORD, HANDLE, DWORD),
         DwmFlush=(INT,))
 declare(kernel32, OpenProcess=(HANDLE, DWORD, INT, DWORD), QueryFullProcessImageNameW=(INT, HANDLE, DWORD, wintypes.LPWSTR, HANDLE),
-        CloseHandle=(INT, HANDLE), CreateMutexW=(HANDLE, HANDLE, INT, TEXT))
+        CloseHandle=(INT, HANDLE), CreateMutexW=(HANDLE, HANDLE, INT, TEXT), CreateEventW=(HANDLE, HANDLE, INT, INT, TEXT),
+        SetEvent=(INT, HANDLE), WaitForSingleObject=(DWORD, HANDLE, DWORD))
 user32.SetProcessDpiAwarenessContext(-4)  # real pixels, so clicks land on scaled displays
 
 
@@ -121,9 +127,62 @@ def watch_for_stop(talk_keys=()):
 
 
 def only_copy():
-    """False when Bolo is already running, because two copies would type everything twice."""
-    only_copy.handle = kernel32.CreateMutexW(None, False, "BoloVoice")  # held until the program ends
-    return ctypes.get_last_error() != 183
+    """False when Bolo is already running, because two copies would type everything twice. That one then shows its window."""
+    only_copy.handle = kernel32.CreateMutexW(None, False, RUNNING)  # held until the program ends
+    if ctypes.get_last_error() == 183:
+        user32.AllowSetForegroundWindow(0xFFFFFFFF)  # the user started this copy, so the other one may come to the front
+        tell(OPEN)
+        return False
+    only_copy.requests = {name: kernel32.CreateEventW(None, False, False, name) for name in (OPEN, QUIT)}
+    return True
+
+
+def tell(request):
+    """Ask the Bolo that is running for something."""
+    event = kernel32.CreateEventW(None, False, False, request)
+    kernel32.SetEvent(event)
+    kernel32.CloseHandle(event)
+
+
+def asked_to(request):
+    """Has another copy asked this one for it, since the last time?"""
+    return kernel32.WaitForSingleObject(only_copy.requests[request], 0) == 0
+
+
+def quit_other(seconds=10):
+    """End the Bolo that is running, so the installer can replace it. True when none is left."""
+    end = time.monotonic() + seconds
+    while True:
+        running = kernel32.CreateMutexW(None, False, RUNNING)
+        is_there = ctypes.get_last_error() == 183
+        kernel32.CloseHandle(running)
+        if not is_there or time.monotonic() > end:
+            return not is_there
+        tell(QUIT)
+        time.sleep(0.1)
+
+
+def start_command():
+    """How Windows starts this Bolo, with only its island on screen."""
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" --quiet'
+    return f'"{Path(sys.executable).with_name("pythonw.exe")}" "{Path(__file__).with_name("bolo.py")}" --quiet'
+
+
+def starts_with_windows():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AT_START) as key:
+            return winreg.QueryValueEx(key, "Bolo")[0] == start_command()
+    except OSError:
+        return False
+
+
+def start_with_windows(on):
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, AT_START) as key:
+        if on:
+            winreg.SetValueEx(key, "Bolo", 0, winreg.REG_SZ, start_command())
+        elif starts_with_windows():
+            winreg.DeleteValue(key, "Bolo")
 
 
 def window_title(window):
