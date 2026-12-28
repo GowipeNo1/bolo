@@ -60,8 +60,14 @@ on the web.
 
 ## Set it up
 
-You need Windows 10 (2004) or 11, [Python](https://www.python.org/downloads/) 3.10 or newer, and a
-[Sarvam API key](https://dashboard.sarvam.ai). I tested it on Windows 11 with Python 3.14.
+You need Windows 10 (2004) or 11 and a [Sarvam API key](https://dashboard.sarvam.ai). I tested it on Windows 11.
+
+1. Download **[Bolo-Setup.exe](https://github.com/GowipeNo1/bolo/releases/latest/download/Bolo-Setup.exe)** and open it. It needs no
+   administrator. Windows may warn about an unknown publisher, because the file isn't signed: choose **More info**, then **Run anyway**.
+2. Start Bolo and paste your Sarvam key. It stays on your computer, in `%APPDATA%\Bolo`.
+3. Click where you want to write, hold **Right Ctrl** and talk.
+
+To run it from the code instead, you need [Python](https://www.python.org/downloads/) 3.10 or newer. I used 3.14.
 
 1. Download this project and open its folder.
 2. Double-click **Start Bolo.cmd**. The first time, it installs the two packages in `requirements.txt`.
@@ -191,6 +197,8 @@ Bolo's window shows what you have used since you started it.
 
 ## Limits
 
+- In Excel, Bolo reads numbers from a picture and can get one wrong. In a test it found the right item but told the wrong price.
+  Check a number before you rely on it.
 - Apps that don't tell Windows about their buttons still work, but Bolo then aims by the picture alone.
 - Windows doesn't let Bolo type into programs that run as administrator.
 - Some apps don't let it read what you selected, so "make this polite" can't work there.
