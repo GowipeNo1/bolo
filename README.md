@@ -141,7 +141,8 @@ Everything below goes to Sarvam, and only while Bolo handles something you asked
 - **Your voice**, while you hold the key or talk hands-free. The recording is deleted from your computer straight away.
 - **Your request**, and the selected text when you ask to change it.
 - **Pictures of the window in front**, when an F9 request needs Bolo to see it. One request can take several. With each go
-  the window's title, the names of its buttons and fields, what is written in those fields, and the steps done so far.
+  the window's title, the names of its buttons and fields, what is written in those fields, in Excel also in the cells on
+  screen, and the steps done so far.
   Other programs' windows lying on top are blacked out. Other windows of the same program are not.
 - **The title of the window in front**, with each F9 request that needs a model. The titles of your other open windows go only
   when a task needs another window. Password managers, terminals and windows that call themselves private are left out.
@@ -197,8 +198,8 @@ Bolo's window shows what you have used since you started it.
 
 ## Limits
 
-- In Excel, Bolo reads numbers from a picture and can get one wrong. In a test it found the right item but told the wrong price.
-  Check a number before you rely on it.
+- In Excel, Bolo knows only the cells that are on screen, and gets the first 400. In other apps it reads numbers from a picture
+  and can get one wrong, so check a number before you rely on it.
 - Apps that don't tell Windows about their buttons still work, but Bolo then aims by the picture alone.
 - Windows doesn't let Bolo type into programs that run as administrator.
 - Some apps don't let it read what you selected, so "make this polite" can't work there.

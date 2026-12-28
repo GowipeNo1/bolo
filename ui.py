@@ -23,6 +23,7 @@ NAME, KIND, RECT, PASSWORD, OFFSCREEN, CLASS = 30005, 30003, 30001, 30019, 30022
 HAS_VALUE, VALUE, READ_ONLY = 30043, 30045, 30046
 TEXT_PATTERN = 10014
 MAX_CONTROLS = 150
+MAX_CELLS = 400
 MAX_LEVELS = 12  # from the innermost element out to the button it belongs to
 LONGEST_LABEL = 40  # letters; anything longer is content, not the name of a button
 # Enter in these only searches or goes to an address. "Email address" must not count, and neither must the
@@ -75,6 +76,20 @@ def controls(window):
             uia.TreeScope_Descendants, auto.CreateAndCondition(wanted, shown), _cache())
         result = [_control(found.GetElement(i)) for i in range(min(found.Length, MAX_CONTROLS))]
         return [c for c in result if c.right > c.left and c.bottom > c.top]
+    except FAILURES:
+        return []
+
+
+def cells(window):
+    """(address, what it shows) for each filled cell on screen in Excel. A picture only suggests what a number is."""
+    try:
+        auto = automation()
+        filled = auto.CreateNotCondition(auto.CreatePropertyCondition(VALUE, ""))
+        shown = auto.CreateAndCondition(auto.CreatePropertyCondition(OFFSCREEN, False), filled)
+        found = auto.ElementFromHandle(window).FindAllBuildCache(
+            uia.TreeScope_Descendants, auto.CreateAndCondition(auto.CreatePropertyCondition(CLASS, "XLSpreadsheetCell"), shown), _cache())
+        listed = [_control(found.GetElement(i)) for i in range(min(found.Length, MAX_CELLS))]
+        return [(c.name, c.value) for c in listed]
     except FAILURES:
         return []
 

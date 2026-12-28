@@ -290,8 +290,14 @@ def event(value):
 
 
 def stay(commands, request, window):
-    """Without an "open" that the user didn't ask for, when they mean what the window in front shows."""
+    """Without an "open" or a web search that the user didn't ask for, when they mean what the window in front shows."""
     words = set(instant.words_of(request))
+    if commands and {c[0] for c in commands} == {"search"} and win.program(window) == "excel" and not ui.SEARCH_FIELD.search(request) \
+            and not {"google", "web", "internet", "online"} & words:
+        # letters only: a number in a question can be anywhere in a sheet
+        said, there = ({w for w in re.findall(r"[^\W\d_]{3,}", text.lower())} for text in (request, " ".join(value for _, value in ui.cells(window))))
+        if said & there:
+            return [("look",)]
     if [c[0] for c in commands] != ["open", "look"] or instant.OPEN & words:
         return commands
     if HERE & words and win.process_id(window) != os.getpid():
@@ -420,7 +426,8 @@ def plan(request, window=0):
     user += f"Request: {request}"
     if not LANGUAGE.search(request):  # without this, a request all in Kannada is answered in Kannada about half the time
         user += "\n" + IN_ENGLISH
-    return parse(sarvam(api.chat, api.PLANNER, SYSTEM, user, reasoning_effort="none", max_tokens=600), request)
+    commands = parse(sarvam(api.chat, api.PLANNER, SYSTEM, user, reasoning_effort="none", max_tokens=600), request)
+    return [c for before, c in zip([None, *commands], commands) if c != before or c[0] != "search"]  # it can repeat itself
 
 
 def write(text, window):

@@ -4,7 +4,8 @@ https://github.com/walidboulanouar/freefall
 import base64
 import re
 import time
-from itertools import takewhile
+from string import ascii_uppercase
+from itertools import groupby, takewhile
 
 import api
 import keys
@@ -115,6 +116,8 @@ done "summary"       (when the picture shows the request is complete, or as the 
   its ending). To change words in a text, select them and type the new ones.
 - If one way doesn't work, try another: a menu, a right click, a keyboard shortcut, or scrolling to find it.
 - "= text" in the list means the field already has that text. To change it: click it, press ctrl+a, then type.
+- "Cells on screen" is exactly what a sheet says. Take numbers and names from there, not from the picture. More may come into
+  view by scrolling.
 - Check that earlier text landed in the right field. If not, fix it: click, ctrl+a, type again.
 - Asked to write something new while the open document already has text: press ctrl+n first, for a new page.
 - To take something to another app: note it, or select it and press ctrl+c, then change the window. Copy numbers exactly.
@@ -241,14 +244,17 @@ def remembered(history):
     return [line for line in history[:-KEPT] if line.startswith("note ")] + history[-KEPT:]
 
 
-def ask(request, picture, area, title, controls, history, windows=(), effort="low"):
+def ask(request, picture, area, title, controls, history, windows=(), effort="low", cells=()):
     listed = [c for c in controls if c.name]  # a control without a name tells the model nothing
     lines = [f"#{i} {c.kind} {c.name[:80]}" + (f" = {c.value[:60]}" if c.value and c.kind in ("field", "dropdown") else "")
              for i, c in enumerate(listed, 1)]
+    rows = groupby(cells, lambda cell: cell[0].lstrip(ascii_uppercase))
     text = "\n".join([
         f"Request: {request}", f"Window: {title}", f"Picture size: {area[0]}x{area[1]}",
         f"The keyboard is in: {place.kind} {place.name[:80]}" if (place := ui.focused()) else "The keyboard is in: unknown",
         "Controls:", *(lines or ["none listed: use the picture"]),
+        *(["Cells on screen:"] if cells else []),
+        *(" | ".join(f"{address} = {value[:60]}" for address, value in row) for _, row in rows),
         *(["Other open windows:"] if windows else []),
         *(f"W{i} {win.window_title(w)[:80]} ({win.program(w)})" for i, w in enumerate(windows, 1)),
         "Done so far:", *(remembered(history) or ["nothing yet"])])
@@ -570,7 +576,8 @@ def work(request, launch, history):
             described.add(home)
             time.sleep(0.4)
             controls = ui.controls(window)
-        commands = ask(request, picture, area, win.window_title(window), controls, history, windows, "high" if stuck > 1 or again > 1 else "low")
+        commands = ask(request, picture, area, win.window_title(window), controls, history, windows, "high" if stuck > 1 or again > 1 else "low",
+                       ui.cells(window) if win.program(window) == "excel" else ())
         if not commands:
             return "problem", "I couldn't work out the next step."
         last, acted = picture, False

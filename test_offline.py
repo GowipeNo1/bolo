@@ -586,6 +586,38 @@ def test_several_lines():
     assert "terminal" in screen.perform(("press", "enter"), 0, ())
 
 
+def test_asking_about_a_sheet():
+    program = ["excel"]
+    win.process_id, win.program = lambda window: 1, lambda window: program[0]
+    ui.cells = lambda window: [("A1", "Shop"), ("B1", "June"), ("A2", "Anna Nagar"), ("B2", "53308"), ("A3", "T")]
+    plan, look = [("search", "x")], [("look",)]
+    for request, stays in (("Anna Nagar-ல எவ்வளவு sale ஆச்சு?", True), ("june में कितना हुआ?", True), ("What is the weather in Delhi?", False),
+                           ("Search the web for Anna Nagar", False), ("google anna nagar", False), ("Who scored 53308?", False)):
+        assert bolo.stay(plan, request, 7) == (look if stays else plan), request
+    program[0] = "brave"
+    assert bolo.stay(plan, "Anna Nagar?", 7) == plan, "only with the sheet in front"
+    win.window_title, screen.off_limits, apps.people = lambda window: "x", lambda window: "", dict
+    bolo.sarvam = lambda *_, **__: 'search "shoes"\nsearch "shoes"\nsearch "bags"'
+    assert bolo.plan("shoes and bags", 7) == [("search", "shoes"), ("search", "bags")], "a repeated line opens one page"
+
+
+def test_reading_a_sheet():
+    seen, program = [], ["excel"]
+    win.user32 = Reply(GetForegroundWindow=lambda: 7)
+    win.capture, win.program = lambda window: (b"picture", 100, 100, 0, 0, 1.0), lambda window: program[0]
+    win.window_class, win.window_title, win.process_id, win.others = lambda window: "XLMAIN", lambda window: "Prices - Excel", lambda window: 1, lambda window: []
+    ui.controls, ui.focused, screen.show = lambda window: [], lambda: None, lambda *_: None
+    ui.cells = lambda window: [("A1", "Item"), ("B1", "Price"), ("A2", "Desk"), ("B2", "5,400"), ("AA12", "x" * 90)]
+    api.chat = lambda model, system, user, **_: seen.append(user[0]["text"]) or 'say "Desk, at 5,400."'
+    assert screen.work("Which costs the most?", None, []) == ("say", "Desk, at 5,400.")
+    lines = seen[0].split("\n")
+    start = lines.index("Cells on screen:")
+    assert lines[start + 1:start + 4] == ["A1 = Item | B1 = Price", "A2 = Desk | B2 = 5,400", "AA12 = " + "x" * 60], lines
+    program[0] = "notepad"
+    screen.work("What is this?", None, [])
+    assert "Cells" not in seen[1], "only a sheet has cells"
+
+
 def test_long_tasks():
     history = ["note Total 450", *(f"step {n}" for n in range(100)), "note Tax 81"]
     kept = screen.remembered(history)
@@ -623,7 +655,7 @@ def test_looking_and_acting():
         now.update(window=window, picture="", effort=[])
         looks, results, acted = iter(looks), iter(results), []
 
-        def ask(request, picture, area, title, controls, history, windows=(), effort="low"):
+        def ask(request, picture, area, title, controls, history, windows=(), effort="low", cells=()):
             now["told"] = list(history)
             now["effort"].append(effort)
             return screen.parse(reply["next"], listed, (800, 600, 0, 0, 1), windows)
