@@ -26,6 +26,7 @@ from pathlib import Path
 import about
 import api
 import apps
+import files
 import instant
 import keys
 import overlay
@@ -177,6 +178,7 @@ reply = None  # what is said after the last request, when that isn't what the sc
 endings = cycle(DONE)
 recorded = deque()  # (key, window, sound, pieces on their way, typed text or paper) of requests that are not handled yet
 claimed = set()  # the talk keys that no other program gets now
+chosen = None  # the file that the next request is about
 earlier = deque(maxlen=3)  # (when, request, outcome) of the last requests, in memory only
 
 
@@ -292,7 +294,8 @@ def event(value):
 def stay(commands, request, window):
     """Without an "open" or a web search that the user didn't ask for, when they mean what the window in front shows."""
     words = set(instant.words_of(request))
-    if commands and {c[0] for c in commands} == {"search"} and win.program(window) == "excel" and not ui.SEARCH_FIELD.search(request) \
+    kinds = {c[0] for c in commands}
+    if "search" in kinds and kinds <= {"search", "open", "look"} and win.program(window) == "excel" and not ui.SEARCH_FIELD.search(request) \
             and not {"google", "web", "internet", "online"} & words:
         # letters only: a number in a question can be anywhere in a sheet
         said, there = ({w for w in re.findall(r"[^\W\d_]{3,}", text.lower())} for text in (request, " ".join(value for _, value in ui.cells(window))))
@@ -603,8 +606,30 @@ def carry_out(request, window):
     return state, text
 
 
+def pick(path):
+    """The user picked a file. The next request is about it, and only that one."""
+    global chosen
+    chosen = path
+    show(f"What should I do with {path.name}? Hold {keys.name(VK_DO)} and say it, or type it below.", "say")
+
+
+def act(request, window):
+    """Work on the file the user picked, or else do what they ask on the screen."""
+    global chosen, reply
+    if not chosen:
+        return do(request, window)
+    path, chosen, reply = chosen, None, None
+    show(path.name, "working")
+    state, text = files.work(path, request, sarvam, lambda question: win.confirm(question, win.user32.GetForegroundWindow()) and not win.stop.is_set())
+    if state == "done":
+        reply = next(endings)
+    return state, text
+
+
 def handle(vk, window, wav):
     """Carry out one recording, one typed request, or explain one paper."""
+    if isinstance(wav, Path) and wav.suffix.lower() in files.KINDS:
+        return pick(wav)
     start, before = time.monotonic(), api.spent
     show("Thinking…", "thinking")
     language = None
@@ -615,13 +640,13 @@ def handle(vk, window, wav):
         if state == "say":
             talk(text.splitlines()[0], language)
         return
-    if vk == VK_DO and win.process_id(window) == os.getpid():  # asked in Bolo's own window: work in the one behind it
+    if vk == VK_DO and not chosen and win.process_id(window) == os.getpid():  # asked in Bolo's own window: work in the one behind it
         window = win.behind(window) or window
         win.user32.SetForegroundWindow(window)
     if isinstance(wav, str):
         request = wav
         show(f"“{request}”", "thinking")
-        state, text = do(request, window)
+        state, text = act(request, window)
         language = script(text)
     else:
         answers, lost = [], None
@@ -641,7 +666,7 @@ def handle(vk, window, wav):
         request = apps.corrected(" ".join(filter(None, answers)))
         if request and vk == VK_DO:
             show(f"“{request}”", "thinking")
-            state, text = do(request, window)
+            state, text = act(request, window)
         elif request:
             state, text = write(request, window)
             if lost and state == "done":
@@ -657,6 +682,7 @@ def handle(vk, window, wav):
 
 def turn():
     """Listen once, then carry out the oldest request."""
+    global chosen
     if win.stop.is_set():  # Esc also ends what is being said
         hush()
         api.stops += 1
@@ -675,6 +701,7 @@ def turn():
         print(f"  ({type(error).__name__}: {getattr(error, 'body', None) or error})")
     if win.stop.is_set():
         recorded.clear()  # stopping stops everything, also what is still waiting
+        chosen = None
 
 
 def typed(request):

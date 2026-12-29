@@ -12,7 +12,7 @@ import httpx
 
 import api
 
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 PAGE = "https://github.com/GowipeNo1/bolo"
 LATEST = "https://api.github.com/repos/GowipeNo1/bolo/releases/latest"
 LOG_BYTES = 300_000  # then the old half makes room

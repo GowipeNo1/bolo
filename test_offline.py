@@ -20,6 +20,7 @@ from sarvamai.core.api_error import ApiError
 import about
 import api
 import apps
+import files
 import bolo
 import instant
 import keys
@@ -594,6 +595,9 @@ def test_asking_about_a_sheet():
     for request, stays in (("Anna Nagar-ல எவ்வளவு sale ஆச்சு?", True), ("june में कितना हुआ?", True), ("What is the weather in Delhi?", False),
                            ("Search the web for Anna Nagar", False), ("google anna nagar", False), ("Who scored 53308?", False)):
         assert bolo.stay(plan, request, 7) == (look if stays else plan), request
+    mixed = [("search", "Anna Nagar"), ("open", "browser"), ("look",)]
+    assert bolo.stay(mixed, "Anna Nagar sales in June?", 7) == [("look",)]
+    assert bolo.stay(mixed, "Search the web for Anna Nagar", 7) == mixed
     program[0] = "brave"
     assert bolo.stay(plan, "Anna Nagar?", 7) == plan, "only with the sheet in front"
     win.window_title, screen.off_limits, apps.people = lambda window: "x", lambda window: "", dict
@@ -1354,6 +1358,92 @@ def test_paper():
         os.environ["BOLO_LANGUAGE"] = before
 
 
+def test_working_on_a_file():
+    from docx import Document
+    from openpyxl import Workbook, load_workbook
+    from openpyxl.chart import BarChart
+
+    asked, replies, sent = [], [], []
+
+    def ask(call, model, system, user, **_):
+        sent.append(user)
+        return replies.pop(0)
+
+    def work(path, reply, yes=True):
+        asked.clear(), sent.clear()
+        replies[:] = reply if isinstance(reply, list) else [reply]
+        return files.work(path, "do it", ask, lambda question: asked.append(question) or yes)
+
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        note = folder / "note.txt"
+        note.write_bytes("See you Monday.\r\n".encode())
+        assert work(note, '["replace","Monday","Friday"]', yes=False)[0] == "problem" and note.read_bytes() == b"See you Monday.\r\n"
+        assert len(list(folder.iterdir())) == 1, "a no leaves nothing behind"
+        assert work(note, '["replace","Monday","புதன்"]')[0] == "done" and note.read_text("utf-8") == "See you புதன்.\n"
+        backup = next(p for p in folder.iterdir() if p != note)
+        assert "before Bolo" in backup.name and backup.read_bytes() == b"See you Monday.\r\n" and "Monday" in asked[0]
+        assert work(note, '["add","rice\\ndal"]')[0] == "done" and note.read_bytes().endswith(b"\r\nrice\r\ndal")
+        assert work(note, ['["rewrite","Make it politer"]', "Politer."])[0] == "done" and note.read_text() == "Politer." and "Sarvam" in asked[0]
+        assert work(note, ['["rewrite","Make it politer"]'], yes=False)[0] == "problem" and len(sent) == 1, "the text isn't sent without a yes"
+        for bad in ("no", "[]", '["delete"]', '["unsupported"]', '["replace","nowhere","x"]', '["add",5]', '["whole"]', '["rewrite"]'):
+            assert work(note, bad)[0] == "problem" and not asked and note.read_text() == "Politer.", bad
+        replies[:] = ['["add","mine"]']
+        assert files.work(note, "x", ask, lambda _: note.write_text("theirs") or True)[0] == "problem" and note.read_text() == "theirs"
+        assert not list(folder.glob("~bolo-*"))
+
+        trip = folder / "trip.docx"
+        document = Document()
+        document.add_paragraph("First Monday")
+        document.add_paragraph("")
+        document.add_paragraph("Second")
+        document.save(trip)
+        assert work(trip, '["bold",2]')[0] == "done" and Document(trip).paragraphs[2].runs[0].bold, "empty lines don't count"
+        assert work(trip, '["title","Trip plan"]')[0] == "done" and Document(trip).paragraphs[0].text == "Trip plan"
+        assert work(trip, '["replace","Monday","Friday"]')[0] == "done" and Document(trip).paragraphs[1].text == "First Friday"
+        assert work(trip, '["bold",9]') == ("problem", "It has 3 paragraphs.")
+
+        shop = folder / "shop.xlsx"
+        book = Workbook()
+        for row in (["Item", "Price"], ["Pen", 20], ["Desk", 5400], ["Lamp", 899.5]):
+            book.active.append(row)
+        book.active["D9"].number_format = "0.00"  # only formatted, not filled
+        book.save(shop)
+        before = shop.read_bytes()
+        assert work(shop, '["most","price"]') == ("say", "Desk: 5,400") and "Columns: Item, Price" in sent[0] and "Desk" not in sent[0]
+        assert work(shop, '["total","Price"]') == ("say", "Total of Price: 6,319.5")
+        assert work(shop, '["find","lamp",["Price"]]') == ("say", "Lamp: Price 899.5")
+        assert work(shop, '["find","Sofa",["Price"]]')[0] == work(shop, '["total","Item"]')[0] == "problem" and shop.read_bytes() == before
+        assert work(shop, '["add",["=1+1",3]]')[0] == "problem", "no formulas from a model"
+
+        book = Workbook()
+        for row in (["Item", "Price"], ["Pen", 20], ["Desk", 5400], ["Lamp", 899.5]):
+            book.active.append(row)
+        book.save(shop)
+        assert work(shop, '["sort","Price","down"]')[0] == "done"
+        assert [row[0] for row in load_workbook(shop).active.values] == ["Item", "Desk", "Lamp", "Pen"]
+        assert work(shop, '["add",["Fan",2899]]')[0] == "done" and list(load_workbook(shop).active.values)[-1] == ("Fan", 2899)
+        book.active.add_chart(BarChart(), "E5")
+        book.save(shop)
+        before = shop.read_bytes()
+        assert "charts" in work(shop, '["add",["Fan",2899]]')[1] and shop.read_bytes() == before and not asked
+        shop.write_bytes(b"not a workbook")
+        assert work(shop, '["most","Price"]')[0] == "problem"
+
+
+def test_a_file_is_for_one_request():
+    shown, done, worked = [], [], []
+    bolo.show, bolo.talk = lambda *message: shown.append(message), lambda *_: None
+    bolo.do = lambda request, window: done.append(request) or ("done", "x")
+    files.work = lambda path, request, ask, confirm: worked.append((path.name, request)) or ("say", "Desk")
+    win.process_id, win.user32 = lambda window: 0, Reply(GetForegroundWindow=lambda: 1)
+    bolo.handle(bolo.VK_DO, 1, Path("shop.xlsx"))
+    assert "shop.xlsx" in shown[-1][0]
+    bolo.handle(bolo.VK_DO, 1, "what costs most")
+    bolo.handle(bolo.VK_DO, 1, "open brave")
+    assert worked == [("shop.xlsx", "what costs most")] and done == ["open brave"]
+
+
 def test_paper_request():
     shown, spoken = [], []
     paper.explain = lambda path, ask: ("say", "Pay it.\nOn the paper: ₹5", "ta-IN")
@@ -1715,7 +1805,7 @@ if __name__ == "__main__":
 
     win.send = win.move_mouse = win.confirm = os.startfile = apps.webbrowser.open = locked
     ui._text_pattern = ui.focused = lambda: None  # and must not read the field that the user is in
-    modules = (about, api, apps, bolo, instant, keys, os, overlay, paper, recorder, screen, ui, win)
+    modules = (about, api, apps, bolo, files, instant, keys, os, overlay, paper, recorder, screen, ui, win)
     real = {(module, name): getattr(module, name) for module in modules for name in dir(module) if name != "__file__"}
     for name, test in list(globals().items()):
         if name.startswith("test_"):

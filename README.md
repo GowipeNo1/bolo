@@ -5,6 +5,8 @@ Or tap the key twice and talk hands-free, until you tap it once more.
 
 ![Bolo's window: the keys, a globe of letters that moves with your voice, and a transcript](bolo.png)
 
+**[Watch a 15-second demo](https://youtu.be/-XnI_Ia_5Ic)** · **[Download for Windows](https://github.com/GowipeNo1/bolo/releases/latest/download/Bolo-Setup.exe)**
+
 *Bolo* is Hindi for "speak". It runs on [Sarvam](https://www.sarvam.ai) models and was made for the Sarvam Year-End
 Hackathon 2026 (Open Initiative).
 
@@ -24,6 +26,14 @@ on it opens the window again.
 
 **It explains papers.** Press **Explain a paper**, pick a photo or PDF of a bill, a letter or a notice, and choose your
 language. Bolo tells you what it says, in simple words, and lists the amounts and dates exactly as they stand on the paper.
+
+**It works on your files.** Press **Work on a file**, pick a Word, Excel or text file, and say what you want: "Price-ல எது அதிகம்?",
+"पहली line bold करो", "add a row, Fan, 2899", "make this polite". The file doesn't need to be open and your mouse stays free. Bolo shows you the
+change and asks before it saves, and keeps the old version beside the file.
+
+**It speaks ten Indian languages**, and English: Tamil (தமிழ்), Hindi (हिन्दी), Telugu (తెలుగు), Kannada (ಕನ್ನಡ), Malayalam (മലയാളം),
+Bengali (বাংলা), Marathi (मराठी), Gujarati (ગુજરાતી), Punjabi (ਪੰਜਾਬੀ) and Odia (ଓଡ଼ିଆ). On 29 December 2026 I asked the same question about a price list
+in each of the ten, in a generated voice, and Bolo found the right row all ten times.
 
 **It learns your words.** When Bolo gets a name wrong, select it in the transcript, press **Correct** and write it the right way.
 
@@ -70,7 +80,7 @@ You need Windows 10 (2004) or 11 and a [Sarvam API key](https://dashboard.sarvam
 To run it from the code instead, you need [Python](https://www.python.org/downloads/) 3.10 or newer. I used 3.14.
 
 1. Download this project and open its folder.
-2. Double-click **Start Bolo.cmd**. The first time, it installs the two packages in `requirements.txt`.
+2. Double-click **Start Bolo.cmd**. The first time, it installs the packages in `requirements.txt`.
 3. Paste your Sarvam key. Bolo keeps it in a file named `.env`, only on your computer.
 
 Closing Bolo's window doesn't end it: the island stays at the top of the screen, and so do the keys. **Quit** ends it.
@@ -125,6 +135,7 @@ Some things are optional, all under **Settings**:
 | `screen.py` | the look, act, check loop, and what needs your yes |
 | `ui.py`, `win.py` | reading buttons and fields, the mouse, the keyboard and pictures, through Windows itself |
 | `recorder.py` | the microphone, held or hands-free |
+| `files.py` | works on a closed Word, Excel or text file, and keeps the old version |
 | `paper.py` | explains a bill, a letter or a notice, and checks the numbers |
 | `keys.py` | the three keys to talk with, and the ones to choose from |
 | `about.py` | the version, the log, and the look for a newer version |
@@ -153,6 +164,9 @@ Everything below goes to Sarvam, and only while Bolo handles something you asked
   does go to Sarvam.
 - **Bolo's answers**, to be said aloud, unless you untick **Talk back to me**.
 - **A paper you ask it to explain**, after it showed you the price and you said yes. The file's name stays on your computer.
+
+- **What you ask about a file**, and the column names when it is an Excel file. The rest of the file stays on your computer. Only
+  when you want a text file rewritten does its text go too, after you said yes.
 
 Once at each start, Bolo asks GitHub which version is the latest. That request says nothing about you or what you do; GitHub sees
 your internet address, as every site does. Bolo shows a button when there is a newer one, and never installs anything by itself.
@@ -198,7 +212,9 @@ Bolo's window shows what you have used since you started it.
 
 ## Limits
 
-- In Excel, Bolo knows only the cells that are on screen, and gets the first 400. In other apps it reads numbers from a picture
+- **Work on a file** needs a plain file that is closed in other apps. In Excel it takes the sheet that was open last, with the column names in the first row.
+  It doesn't change workbooks with charts, pictures or comments, because it could lose them.
+- In an open Excel window, Bolo knows only the cells that are on screen, and gets the first 400. In other apps it reads numbers from a picture
   and can get one wrong, so check a number before you rely on it.
 - Apps that don't tell Windows about their buttons still work, but Bolo then aims by the picture alone.
 - Windows doesn't let Bolo type into programs that run as administrator.

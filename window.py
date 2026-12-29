@@ -17,6 +17,7 @@ from tkinter import filedialog
 import about
 import api
 import apps
+import files
 import keys
 import paper
 import recorder
@@ -178,6 +179,7 @@ class Window:
         self.languages = tk.StringVar(self.top, paper.LANGUAGES[paper.language()][1])
         self.choices(papers, self.languages, [own for _, own in paper.LANGUAGES.values()], self.switch_language).pack(side="left")
         self.update = self.button(bottom, "", lambda: webbrowser.open(f"{about.PAGE}/releases/latest"))
+        self.button(bottom, "Work on a file", self.pick_file).pack(side="left", padx=(0, self.px(8)))
         self.button(bottom, "Settings", self.open_settings).pack(side="left")
         self.button(bottom, "Quit", self.close).pack(side="left", padx=(self.px(8), 0))
 
@@ -405,6 +407,12 @@ class Window:
         kinds = " ".join(f"*{ending}" for ending in paper.KINDS)
         if picked := filedialog.askopenfilename(parent=self.top, title="Pick a bill, a letter or a notice", filetypes=[("Photo or PDF", kinds)]):
             self.ask(Path(picked))
+
+    def pick_file(self):
+        kinds = " ".join(f"*{ending}" for ending in files.KINDS)
+        if picked := filedialog.askopenfilename(parent=self.top, title="Pick a file to work on", filetypes=[("Word, Excel or text", kinds)]):
+            self.ask(Path(picked))
+            self.line.focus_set()
 
     def edit_names(self):
         names = api.home() / "names.txt"
