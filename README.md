@@ -6,7 +6,7 @@ Or press **Talk hands-free** in Bolo's window: it listens all the time and does 
 
 ![Bolo's window: the keys, a globe of letters that moves with your voice, and a transcript](bolo.png)
 
-**[Watch a 15-second demo](https://youtu.be/-XnI_Ia_5Ic)** · **[Download for Windows](https://github.com/GowipeNo1/bolo/releases/latest/download/Bolo-Setup.exe)**
+**[Watch the 2-minute demo](https://youtu.be/odp5nskETTM)** · **[Download for Windows](https://github.com/GowipeNo1/bolo/releases/latest/download/Bolo-Setup.exe)**
 
 *Bolo* is Hindi for "speak". It runs on [Sarvam](https://www.sarvam.ai) models and was made for the Sarvam Year-End
 Hackathon 2026 (Open Initiative).
