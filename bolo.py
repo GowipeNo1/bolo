@@ -5,10 +5,12 @@ Hold F8 and speak         -> the same, in English, whatever language you speak.
 Hold F9 and speak         -> it does what you asked: write, search, open, message, or work in the current window.
                              It sends Sarvam a picture of that window only when it needs to see it.
 Tap a key twice instead    -> it keeps listening without the key, until you tap it once more.
+Press Talk hands-free      -> it listens all the time, and does each thing you ask while you go on talking.
 Esc stops it. Closing Bolo's window leaves its island at the top of the screen. Quit ends Bolo, and so does Ctrl+C in a terminal.
 The user can choose other keys in Settings.
 """
 import ast
+import math
 import operator
 import os
 import re
@@ -40,7 +42,13 @@ from overlay import show
 from recorder import mci, winmm
 
 VK_TYPE, VK_ENGLISH, VK_DO = keys.TYPE, keys.ENGLISH, keys.DO
+ALWAYS = "I'm listening all the time. Just say it. Esc ends it."
+END = {frozenset(instant.words_of(words)) for words in (
+    "stop listening", "stop", "bolo stop", "that's all", "நிறுத்து", "போதும்", "கேக்காத", "बस", "रुको", "सुनना बंद करो", "बंद करो")}
+SEARCH_WORDS = set(instant.words_of("search தேடு தேடுங்க खोजो ढूंढो सर्च సెర్చ్ వెతుకు ಹುಡುಕು ಸರ್ಚ್ തിരയൂ സെർച്ച് খোঁজো সার্চ शोधा શોધો સર્ચ ਲੱਭੋ ਸਰਚ ଖୋଜ"))
 GAP = "[...]"  # in the text, for a piece of a long recording that got lost
+RESULT_SECONDS = 4  # how long a result shows before it says again that it listens all the time
+ECHO = 0.4  # seconds that Bolo's own voice may linger in the room
 SILENCE = 40  # out of 32767; a quiet microphone is louder than this, a muted one is not
 LABELS = {VK_TYPE: "Listening…", VK_ENGLISH: "Listening, for English…", VK_DO: "What should I do?"}
 SCRIPTS = {"TAMIL": "ta-IN", "DEVANAGARI": "hi-IN", "TELUGU": "te-IN", "KANNADA": "kn-IN", "MALAYALAM": "ml-IN",
@@ -184,6 +192,10 @@ last_text = ""  # kept in memory only, for "type it again"
 reply = None  # what is said after the last request, when that isn't what the screen shows; "" is nothing
 endings = cycle(DONE)
 recorded = deque()  # (key, window, sound, pieces on their way, typed text or paper) of requests that are not handled yet
+ears = None  # the thread that listens all the time
+asking, by_voice = None, False  # the event that ends the yes/no box on screen, and whether it takes a spoken answer
+speaking_until = 0.0  # Bolo must not hear itself
+rest = None  # when to show again that it listens all the time
 claimed = set()  # the talk keys that no other program gets now
 chosen = None  # the file that the next request is about
 earlier = deque(maxlen=3)  # (when, request, outcome) of the last requests, in memory only
@@ -191,6 +203,8 @@ earlier = deque(maxlen=3)  # (when, request, outcome) of the last requests, in m
 
 def hush():
     """Stop talking, and forget what was said aloud."""
+    global speaking_until
+    speaking_until = 0.0
     winmm.mciSendStringW("close voice", None, 0, None)  # an error only means it wasn't talking
     win.play()
     VOICE.unlink(missing_ok=True)
@@ -212,19 +226,50 @@ def in_password_field(vk):
     return True
 
 
+def deaf():
+    """Would the microphone hear Bolo, or words that are meant for a talk key?"""
+    return time.monotonic() < speaking_until or any(map(win.is_held, keys.codes()))
+
+
+def spoken_answer(answer, over):
+    """Press Yes or No in the box when that is all the user said."""
+    yes = means_yes(answer.result()[0])
+    if yes is not None and not over.is_set():
+        win.answer(yes)
+
+
+def heard(wav):
+    """Something the user said while Bolo listens all the time. While a box is on screen it can only be the answer to that."""
+    if api.measure(wav)[1] < SILENCE:
+        return
+    over = asking
+    if not over or over.is_set():
+        recorded.append((VK_DO, None, [understand(VK_DO, wav)]))
+    elif by_voice:
+        api.later(spoken_answer, understand(VK_DO, wav), over)
+
+
+def stay_awake():
+    """Listen all the time when the user pressed the button, and show it whenever nothing else is going on."""
+    global ears, rest
+    if recorder.live.is_set() and not (ears and ears.is_alive()):
+        ears = threading.Thread(target=lambda: show(recorder.listen_on(heard, deaf), "done"), daemon=True)
+        ears.start()
+        rest = 0
+    if recorder.live.is_set() and rest is not None and time.monotonic() > rest and not recorded:
+        rest = None
+        show(ALWAYS, "listening")
+
+
 def listen():
-    """While a talk key is down, or hands-free after two taps or with the button, record. True when that gave something to handle."""
+    """While a talk key is down, or hands-free after two taps, record. True when that gave something to handle."""
     vk = next((action for action in LABELS if win.is_held(keys.code(action))), None)
-    button = vk is None and recorder.begin.is_set()
-    recorder.begin.clear()
-    if button:
-        vk = VK_DO
     if vk is None:
         return False
     key, window = keys.code(vk), win.user32.GetForegroundWindow()
     hush()
     try:
-        wav = (recorder.by_button if button else recorder.record)(key, LABELS[vk], keys.name(vk), lambda: not in_password_field(vk),
+        wav = recorder.record(key, LABELS[vk], keys.name(vk), lambda: not in_password_field(vk),
                               lambda piece: api.measure(piece)[1] >= SILENCE and understand(vk, piece))
     except OSError as error:  # no microphone; a request in progress goes on
         show(api.explain(error), "problem")
@@ -246,6 +291,8 @@ def listen():
 
 def keep_listening():
     """The next request can already be spoken while Bolo is busy with this one."""
+    if recorder.live.is_set() and not (ears and ears.is_alive()):
+        stay_awake()
     if listen():
         show("Thinking…", "thinking")
 
@@ -257,6 +304,7 @@ def sarvam(call, *values, **options):
 
 def talk(text, language):
     """Say it aloud too, unless BOLO_VOICE=off is in .env. The work is done by now, so without a voice nothing is lost."""
+    global speaking_until
     if not text or os.environ.get("BOLO_VOICE", "").lower() == "off":
         return
     if script(text) == "en-IN":
@@ -266,6 +314,8 @@ def talk(text, language):
         hush()  # the last answer may still be playing
         VOICE.write_bytes(sound)
         mci(f'open "{VOICE}" type waveaudio alias voice')
+        if recorder.live.is_set():
+            speaking_until = time.monotonic() + api.measure(sound)[0] + ECHO
         mci("play voice")
     except Exception as error:
         print(f"  (not said aloud: {type(error).__name__})")
@@ -273,6 +323,8 @@ def talk(text, language):
 
 def ask_aloud(question, over):
     """Say what a yes/no box asks, while it is on screen. A file's name stays on this computer."""
+    global asking
+    asking = over
     if os.environ.get("BOLO_VOICE", "").lower() == "off":
         return
     first = question.split("\n\n")[0]
@@ -280,10 +332,13 @@ def ask_aloud(question, over):
         else f"{first} Is that okay?"
 
     def say():
+        global speaking_until
         try:
             sound = api.speak(words, "en-IN")
             if not over.is_set() and not any(map(win.is_held, keys.codes())):
                 ASKED.write_bytes(sound)
+                if recorder.live.is_set():
+                    speaking_until = time.monotonic() + api.measure(sound)[0] + ECHO
                 win.play(ASKED)
         except Exception as error:  # the box is on screen anyway
             print(f"  (not asked aloud: {type(error).__name__})")
@@ -324,14 +379,17 @@ def hear_answer(over):
 
 def ask(question):
     """A yes/no box that also takes a spoken answer. Only for what can be undone: sending, deleting and paying need a click."""
+    global by_voice
     over = threading.Event()
-    ears = threading.Thread(target=hear_answer, args=(over,), daemon=True)
-    ears.start()
+    key = threading.Thread(target=hear_answer, args=(over,), daemon=True)
+    key.start()
+    by_voice = True
     try:
         yes = win.confirm(f"{question}\n\nOr hold {keys.name(VK_DO)} and say yes or no.", win.user32.GetForegroundWindow())
     finally:
+        by_voice = False
         over.set()
-        ears.join(5)  # it may still have the microphone
+        key.join(5)  # it may still have the microphone
     return yes and not win.stop.is_set()
 
 
@@ -378,6 +436,11 @@ def stay(commands, request, window):
         said, there = ({w for w in re.findall(r"[^\W\d_]{3,}", text.lower())} for text in (request, " ".join(value for _, value in ui.cells(window))))
         if said & there:
             return [("look",)]
+    extra = {apps.clean(c[1]) for c in commands[:-1] if c[0] == "open"}  # the model may add the browser that is open anyway
+    if kinds <= {"search", "open"} and [c[0] for c in commands].count("search") == 1 and commands[-1][0] == "search" \
+            and extra <= {*apps.BROWSERS, "browser"} - words and words & SEARCH_WORDS and not {"google", "web", "internet", "online"} & words \
+            and (site := site_in_front(window)):
+        return [("open", site), commands[-1]]  # "search cats", said while YouTube is open
     if [c[0] for c in commands] != ["open", "look"] or instant.OPEN & words:
         return commands
     if HERE & words and win.process_id(window) != os.getpid():
@@ -399,6 +462,12 @@ def is_finished(commands, request):
         return not (PRESSING.search(request) or TELLING.search(request) or words & instant.OPEN)
     opened = {word for c in commands if c[0] == "open" for word in instant.words_of(c[1])}
     return opened.issuperset(set(instant.essence(request)) - {"my", "folder"})  # the request only named what to open
+
+
+def site_in_front(window):
+    """The site with its own search that the window shows, by the end of its title: "Cats - YouTube - Brave"."""
+    title = win.window_title(window).lower() if win.program(window) in instant.BROWSER_PROGRAMS else ""
+    return next((site for site in apps.SEARCH.keys() - {"web", "google"} if re.search(rf"(?:^|[-–—|)] ){site}(?: [-–—]|$)", title)), None)
 
 
 def forgotten_site(commands, query, request):
@@ -707,7 +776,9 @@ def handle(vk, window, wav):
     """Carry out one recording, one typed request, or explain one paper."""
     if isinstance(wav, Path) and wav.suffix.lower() in files.KINDS:
         return pick(wav)
-    start, before = time.monotonic(), api.spent
+    start, before, always = time.monotonic(), api.spent, window is None
+    if always:  # said while Bolo listened all the time, maybe before the last request opened something
+        window = win.user32.GetForegroundWindow()
     show("Thinking…", "thinking")
     language = None
     if isinstance(wav, Path):
@@ -741,6 +812,10 @@ def handle(vk, window, wav):
             answers, languages = zip(*answers)
             language = languages[0]
         request = apps.corrected(" ".join(filter(None, answers)))
+        if always and (not request or frozenset(instant.words_of(request)) in END):
+            if request:
+                recorder.live.clear()
+            return
         if request and vk == VK_DO:
             show(f"“{request}”", "thinking")
             state, text = act(request, window)
@@ -753,13 +828,13 @@ def handle(vk, window, wav):
     show(text, state)
     about.log.info("%s: %s, %.1f s", keys.name(vk), state, time.monotonic() - start)
     print(f"  {time.monotonic() - start:.1f}s, about ₹{api.spent - before:.2f}")
-    if vk == VK_DO and request:
+    if vk == VK_DO and request and (not always or state in ("say", "problem")):  # it can't listen while it speaks
         talk(text if reply is None else reply, language)
 
 
 def turn():
     """Listen once, then carry out the oldest request."""
-    global chosen
+    global chosen, rest
     if win.stop.is_set():  # Esc also ends what is being said
         hush()
         api.stops += 1
@@ -767,6 +842,7 @@ def turn():
     try:
         listen()
         if recorded:
+            rest = math.inf
             handle(*recorded.popleft())
     except screen.Stopped as stopped:
         win.stop.set()
@@ -776,6 +852,8 @@ def turn():
         show(api.explain(error), "problem")
         about.failed(error)
         print(f"  ({type(error).__name__}: {getattr(error, 'body', None) or error})")
+    if rest == math.inf:
+        rest = time.monotonic() + RESULT_SECONDS
     if win.stop.is_set():
         recorded.clear()  # stopping stops everything, also what is still waiting
         chosen = None
@@ -838,6 +916,7 @@ def main():
     while not overlay.closed.is_set():
         claim_keys()
         turn()
+        stay_awake()
         time.sleep(0.01)
     finish()
 

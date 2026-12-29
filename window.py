@@ -297,7 +297,7 @@ class Window:
         row.pack()
         self.talker = self.button(row, TALK, self.talk)
         self.talker.pack(side="left", padx=(0, self.px(8)))
-        self.stopper = self.button(row, "Stop", stop)
+        self.stopper = self.button(row, "Stop", lambda: (recorder.live.clear(), stop()))
         self.stopper.pack(side="left")
 
     def build_transcript(self):
@@ -412,8 +412,8 @@ class Window:
             self.add(f"I couldn't save that: {error.strerror}", "problem")
 
     def talk(self):
-        """Hands-free without a key. The main loop has the microphone."""
-        (recorder.done if self.state == "listening" else recorder.begin).set()
+        """Listen all the time, or no longer. The main loop notices it."""
+        (recorder.live.clear if recorder.live.is_set() else recorder.live.set)()
 
     def choose_voice(self, name):
         """Save it and let the user hear it."""
@@ -482,8 +482,8 @@ class Window:
         if self.is_minimized():
             return
         busy = self.state in ("listening", "thinking", "working")
-        self.stopper.config(state="normal" if busy else "disabled")
-        self.talker.config(text="Finish" if self.state == "listening" else TALK)
+        self.stopper.config(state="normal" if busy or recorder.live.is_set() else "disabled")
+        self.talker.config(text="Stop listening" if recorder.live.is_set() else TALK)
         if about.newer and not self.update.winfo_manager():
             self.update.config(text=f"Get Bolo {about.newer}")
             self.update.pack(anchor="w", pady=(0, self.px(10)), before=self.papers)

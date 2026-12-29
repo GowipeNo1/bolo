@@ -37,6 +37,7 @@ TOO_QUICK = 0.5  # seconds; nobody reads the question this fast, so it was a key
 
 stop = threading.Event()  # set when the user presses Esc, or takes over while Bolo works in a window
 _mouse_lock, _mouse_home = threading.Lock(), None  # where Bolo left the mouse; None while it isn't using it
+escaped = threading.Event()  # the user pressed Esc. Who waits for that clears it
 _own_keys, _watched = threading.Event(), threading.Semaphore(0)  # Bolo itself is pressing Esc or Alt; the watcher has looked
 
 user32, gdi32, dwmapi = (ctypes.WinDLL(name) for name in ("user32", "gdi32", "dwmapi"))
@@ -121,6 +122,8 @@ def watch_for_stop(talk_keys=list):
                 _watched.release()
                 time.sleep(0.005)
                 continue
+            if escape:
+                escaped.set()
             if escape or took_over and _mouse_home is not None or mouse_taken():
                 stop.set()
             if escape and (question := user32.FindWindowW("#32770", QUESTION)):

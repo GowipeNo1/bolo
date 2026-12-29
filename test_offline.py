@@ -11,7 +11,6 @@ import threading
 import time
 import wave
 import zlib
-from concurrent.futures import Future
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace as Reply
@@ -587,6 +586,19 @@ def test_several_lines():
     ui.focused = lambda: FIELD._replace(name="Terminal 1, bash", kind="field")
     assert screen.perform(("type", "dir"), 0, ()).startswith("refused: that is a terminal") and len(typed) == 5
     assert "terminal" in screen.perform(("press", "enter"), 0, ())
+
+
+def test_searching_in_the_site_in_front():
+    title, search = [""], [("search", "cats")]
+    win.program, win.process_id, win.window_title = lambda window: "brave", lambda window: 1, lambda window: title[0]
+    for title[0], request, site in (
+            ("YouTube - Brave", "cats search பண்ணு", "youtube"), ("(3) Dogs - YouTube - Google Chrome", "search cats", "youtube"),
+            ("Spotify – Web Player", "search cats", "spotify"), ("How to use YouTube - Google Search - Brave", "search cats", None),
+            ("YouTube - Brave", "search cats on google", None), ("YouTube - Brave", "how is the weather?", None), ("Gmail", "search cats", None)):
+        assert bolo.stay(search, request, 7) == ([("open", site)] if site else []) + search, (title, request)
+
+    title[0], extra = "YouTube - Brave", [("open", "brave"), *search]
+    assert bolo.stay(extra, "search cats", 7) == [("open", "youtube"), *search] and bolo.stay(extra, "open Brave and search cats", 7) == extra
 
 
 def test_asking_about_a_sheet():
@@ -1568,25 +1580,68 @@ def test_asking_aloud():
     assert bolo.ask("Change it?") is True and pressed == [True], "only a clear answer presses a button"
 
 
-def test_hands_free_with_the_button():
-    def record(loud, keys=lambda now: set(), done=1000):
-        shown, pieces, running = pretend_microphone(lambda now: (recorder.done.set() if now >= done else None) or keys(now), loud)
-        sent = recorder.by_button(bolo.VK_DO, "What should I do?", "F9", lambda: True, len)
-        assert not running
-        return sent and pieces[-1][1]
+def test_listening_all_the_time():
+    def record(loud, end=1000, deaf=lambda now: False):
+        """The pieces that were sent, as (start, end), and why it ended."""
+        sent = []
+        shown, pieces, running = pretend_microphone(lambda now: set(), loud)
+        sleep = recorder.time.sleep
+        recorder.time.sleep = lambda seconds: sleep(seconds) or (recorder.live.clear() if recorder.time.monotonic() > end else None)
+        recorder.live.set()
+        why = recorder.listen_on(lambda wav: sent.append(pieces[-1]), lambda: deaf(recorder.time.monotonic()))
+        assert not running and not recorder.live.is_set(), "the microphone is free again"
+        return sent, why
 
-    assert 6 < record(lambda now: 0.6 if 2 < now < 4 else 0.0) < 7, "it ends when the user stops talking"
-    assert 19 < record(lambda now: 0.0) < 21, "and waits for them to begin"
-    assert 4.9 < record(lambda now: 0.6, done=5) < 5.2, "the button ends it"
-    assert 4.9 < record(lambda now: 0.6, lambda now: {bolo.VK_DO} if 5 <= now < 5.1 else set()) < 5.2, "so does the key"
-    assert record(lambda now: 0.6, lambda now: {win.VK_ESCAPE} if now >= 3 else set()) is None
-    win.stop.clear(), recorder.done.clear()
+    talking = lambda *times: lambda now: 0.6 if any(a < now < b for a, b in times) else 0.01  # noqa: E731
+    sent, _ = record(talking((1, 3), (5, 7), (7.3, 9)), end=12)
+    assert len(sent) == 2 and 3.7 < sent[0][1] < 4 and 9.7 < sent[1][1] < 10, "each request goes off at its own pause, and it listens on"
+    assert sent[0][0] <= 1 and sent[1][0] <= 5, "with its first word"
+    assert not record(talking((3, 3.05)), end=10)[0], "a click is no speech"
+    sent, why = record(talking((1, 2)))
+    assert len(sent) == 1 and "nothing for a while" in why, "a forgotten microphone goes off"
+    sent, _ = record(talking((1, 3), (5, 9), (12, 13)), end=16, deaf=lambda now: 4.5 < now < 9.5)
+    assert len(sent) == 2 and sent[1][0] >= 9.4, "it doesn't hear itself"
+    sent, _ = record(talking((1, 8)), end=12, deaf=lambda now: 3 < now < 10)
+    assert len(sent) == 1 and sent[0][1] <= 3.1, "what came before is kept"
+    assert max(end - start for start, end in record(lambda now: 0.6, end=70)[0]) < 28.2
 
-    used = []
-    win.is_held, win.user32, bolo.hush = lambda vk: False, Reply(GetForegroundWindow=lambda: 7), lambda: None
-    recorder.by_button = lambda *_: used.append(1) or [Future()]
-    recorder.begin.set()
-    assert bolo.listen() and not bolo.listen() and used == [1] and bolo.recorded.pop()[:2] == (bolo.VK_DO, 7)
+    recorder.start = lambda name: (_ for _ in ()).throw(OSError("gone"))
+    recorder.live.set()
+    assert recorder.listen_on(None, None) == "gone" and not recorder.live.is_set()
+
+
+def test_requests_while_listening_all_the_time():
+    done, spoken, shown, pressed = [], [], [], []
+    says = {}
+
+    def say(*texts):
+        for text in texts:
+            wav = recording(seconds=1 + len(says) / 10)
+            says[wav] = text
+            bolo.heard(wav)
+
+    api.hear, bolo.show, bolo.talk = lambda wav, terms: (says[wav], "ta-IN"), lambda *message: shown.append(message), lambda *words: spoken.append(words)
+    win.user32, win.process_id, win.is_held, bolo.hush = Reply(GetForegroundWindow=lambda: 10 + len(done)), lambda window: 0, lambda vk: False, lambda: None
+    bolo.act = lambda request, window: done.append((request, window)) or (("say", "Five.") if "?" in request else ("done", "ok"))
+    win.stop.clear(), recorder.live.set(), bolo.recorded.clear()
+    bolo.asking = None
+    say("open youtube", "", "search aeroplane", "how many?")
+    for _ in range(4):
+        bolo.turn()
+    assert done == [("open youtube", 10), ("search aeroplane", 11), ("how many?", 12)], "in order, each in the window in front by then"
+    assert spoken == [("Five.", "ta-IN")], "it speaks only when there is something to tell"
+
+    bolo.asking, win.answer = threading.Event(), pressed.append
+    api.later = lambda call, *values: call(*values) if call == bolo.spoken_answer else Reply(result=lambda: call(*values), done=lambda: True)
+    say("yes")
+    assert not pressed and not bolo.recorded, "sending and deleting need a click, and it is no request either"
+    bolo.by_voice = True
+    say("open youtube", "ஆமா")
+    assert pressed == [True] and not bolo.recorded
+    bolo.asking = None
+    say("Stop listening.")
+    bolo.turn()
+    assert not recorder.live.is_set() and len(done) == 3
 
 
 def test_talk():
@@ -1873,6 +1928,7 @@ if __name__ == "__main__":
         raise AssertionError("an offline test must never touch the real mouse, keyboard, programs or web")
 
     win.send = win.move_mouse = win.confirm = os.startfile = apps.webbrowser.open = locked
+    bolo.VOICE, bolo.ASKED = (Path(tempfile.gettempdir()) / f"bolo-test-{name}.wav" for name in ("voice", "question"))  # a running Bolo has its own
     ui._text_pattern = ui.focused = lambda: None  # and must not read the field that the user is in
     modules = (about, api, apps, bolo, files, instant, keys, os, overlay, paper, recorder, screen, ui, win)
     real = {(module, name): getattr(module, name) for module in modules for name in dir(module) if name != "__file__"}

@@ -1,4 +1,4 @@
-"""The microphone: records while a talk key is held, or hands-free after two quick taps on it.
+"""The microphone: records while a talk key is held, hands-free after two quick taps on it, or all the time with the button.
 
 Sarvam takes 30 seconds at a time, so longer speech is cut at a pause, and each piece is handed over at once.
 """
@@ -20,14 +20,16 @@ SECOND_TAP = 0.4  # how quickly the second tap must follow
 LONG_PRESS = 1.5  # from the first tap. A second press beyond it is a normal hold after a slip, and letting go ends it
 CUT_AFTER, CUT_AT_ONCE = 15, 28  # seconds: from here on a pause ends a piece, and here it ends without one
 PAUSE, LONG_SILENCE, LONGEST = 0.4, 20, 300  # seconds: between words, before hands-free stops by itself, and at most
-SAID = 2.5  # seconds of silence after a request that began with the button
 TRY_SECONDS, HEARD = 4, 0.05  # to try a microphone, and how loud it must be on the scale of loudness()
 QUIET = 0.35  # of the loudest so far counts as a pause. On the scale of loudness(), where speech is about 0.5
 # With any other key or mouse button, Right Ctrl was a shortcut and not a tap. Left out: Esc, and what Right Ctrl itself reports.
 OTHER_KEYS = set(range(1, 0xFF)) - {win.VK_ESCAPE, 0x11, 0xA2, 0xA3}
-SOUND = Path(tempfile.gettempdir()) / "bolo-heard.wav"
+SOUNDS = Path(tempfile.gettempdir())
+THOUGHT, FRESH, WORD = 0.8, 5, 0.15  # seconds, when it listens all the time: the pause that ends a request, how much silence
+# to keep before the first word, and the shortest sound that is speech
+FORGOTTEN = 180  # seconds without a word before it stops listening all the time
 
-begin, done = threading.Event(), threading.Event()  # the button in Bolo's window: talk without a key, and finish
+live = threading.Event()  # the button in Bolo's window: listen all the time
 
 told = None  # the missing microphone that the user already knows about
 
@@ -90,13 +92,14 @@ def start(name):
 
 def finish(name):
     """The recording as WAV bytes. Nothing of it stays on the computer."""
+    sound = SOUNDS / f"{name}-heard.wav"
     try:
         mci(f"stop {name}")
-        mci(f'save {name} "{SOUND}"')
-        return SOUND.read_bytes()
+        mci(f'save {name} "{sound}"')
+        return sound.read_bytes()
     finally:
         close(name)
-        SOUND.unlink(missing_ok=True)
+        sound.unlink(missing_ok=True)
 
 
 def close(name):
@@ -205,34 +208,62 @@ def record(vk, label, key_name, may_go_on=lambda: True, send=None):
         close("bolo")
 
 
-def by_button(vk, label, key_name, may_go_on, send):
-    """Hands-free without any key: it ends when the user stops talking, presses the button again or taps the key."""
-    done.clear()
+def listen_on(send, deaf):
+    """Listen while `live` is set, and `send(wav)` each request as soon as the user pauses. The next one is recorded meanwhile.
+
+    Nothing counts while `deaf()`: Bolo is speaking, or the user holds a talk key. Runs in its own thread. Returns why it ended.
+    """
+    name, other = "bolo-live", "bolo-live2"
+    began = last = active = time.monotonic()
+    loudest, spoken, spoke, skip = 0.1, 0.0, began, False
+    win.escaped.clear()
     try:
-        start("bolo")
-        show(with_warning(label), "listening")
-        pieces = hands_free(vk, label, key_name, may_go_on, send, time.monotonic(), button=True)
-        let_go(vk)
-        return pieces
+        start(name)
+        while live.is_set():
+            now, level, covered = time.monotonic(), loudness(name), deaf()
+            if win.escaped.is_set():
+                return "I stopped listening."
+            if now - active > FORGOTTEN:
+                return "I heard nothing for a while, so I stopped listening."
+            loudest = max(0.1, loudest * 0.999, 0 if covered else level)
+            if not covered:
+                overlay.level = level
+                if level > max(HEARD, QUIET * loudest):
+                    spoken, spoke, active = spoken + now - last, now, now
+            last, said, length = now, spoken >= WORD and not skip, now - began
+            if covered and not skip or skip and not covered or said and now - spoke > THOUGHT or length > CUT_AT_ONCE and not covered \
+                    or length > FRESH and now - spoke > THOUGHT and not covered:
+                start(other)  # before the old one stops, so no word gets lost
+                if said:
+                    send(finish(name))
+                else:
+                    close(name)
+                name, other, began, spoken, skip = other, name, now, 0.0, covered
+            time.sleep(0.01)
+        return "I stopped listening."
+    except OSError as error:  # such as a microphone that was unplugged
+        return str(error)
     finally:
+        live.clear()
         overlay.level = 0.0
-        close("bolo")
+        close(name)
+        close(other)
 
 
-def hands_free(vk, label, key_name, may_go_on, send, began, tapped=True, button=False):
+def hands_free(vk, label, key_name, may_go_on, send, began, tapped=True):
     """Keep recording until the next tap, Esc, a long silence or the limit. The first piece is being recorded since `began`.
 
     When it wasn't `tapped`, the key is being held, and letting go ends it.
     """
     name, other, pieces = "bolo", "bolo2", []
-    piece_began, spoke, released, heard = began, time.monotonic(), button or None, False
+    piece_began, spoke, released = began, time.monotonic(), None
     loudest, shown = 0.1, -1  # the start value keeps a quiet room from counting as speech
     try:
         while True:
             now, held, overlay.level = time.monotonic(), win.is_held(vk), loudness(name)
             loudest = max(loudest, overlay.level)
             if overlay.level > QUIET * loudest:
-                spoke, heard = now, True
+                spoke = now
             if win.stop.is_set():
                 show("Cancelled.", "problem")
                 return None
@@ -241,11 +272,10 @@ def hands_free(vk, label, key_name, may_go_on, send, began, tapped=True, button=
                 return None
             if int(now - began) != shown:
                 shown = int(now - began)
-                overlay.update(f"{label} {shown // 60}:{shown % 60:02}. {'Stop talking' if button else f'Tap {key_name}' if tapped else 'Let go'} to finish.", "listening")
+                overlay.update(f"{label} {shown // 60}:{shown % 60:02}. {f'Tap {key_name}' if tapped else 'Let go'} to finish.", "listening")
             slipped = not released and not held and now - began > LONG_PRESS
             released = released or not held
-            ends = slipped or released and held or now - began > LONGEST or tapped and now - spoke > (SAID if button and heard else LONG_SILENCE) \
-                or button and done.is_set()
+            ends = slipped or released and held or now - began > LONGEST or tapped and now - spoke > LONG_SILENCE
             length = now - piece_began
             if ends or length > CUT_AT_ONCE or length > CUT_AFTER and now - spoke > PAUSE:
                 if not may_go_on():

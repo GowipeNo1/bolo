@@ -2,7 +2,7 @@
 
 **Speak the way you actually talk, in any Windows app.** Hold a key, mix your languages as you like, let go.
 Or tap the key twice and talk hands-free, until you tap it once more.
-Or press **Talk hands-free** in Bolo's window, say what you want and stop talking.
+Or press **Talk hands-free** in Bolo's window: it listens all the time and does each thing while you go on talking.
 
 ![Bolo's window: the keys, a globe of letters that moves with your voice, and a transcript](bolo.png)
 
@@ -108,6 +108,9 @@ Some things are optional, all under **Settings**:
   **Bulbul v4 Pro** (or Bulbul v4 Flash, when your account doesn't have Pro). It never reads your dictation or your messages
   aloud. Esc or a talk key ends it. Untick **Talk back to me** for silence,
   or choose another voice beside it: two lively ones, an energetic one and a calm one.
+- **Hands-free, all the time.** After **Talk hands-free**, a short pause sends off each request, and the next one can already be
+  spoken. Bolo stops listening when you say "stop listening", press Esc or the button, or say nothing for three minutes. It
+  doesn't hear you while it speaks. Music and other people's talk count as speech, so use a headset or a quiet room.
 - **It asks aloud too.** When a yes/no box is about saving a file, hold F9 and say yes or no, in your language. Sending, deleting
   and paying need your click.
 - **Report a problem.** Opens Bolo's log and a page to write to us. The log has times, kinds of steps and names of errors. It never
@@ -153,7 +156,8 @@ Some things are optional, all under **Settings**:
 
 Everything below goes to Sarvam, and only while Bolo handles something you asked for.
 
-- **Your voice**, while you hold the key or talk hands-free. The recording is deleted from your computer straight away.
+- **Your voice**, while you hold the key or talk hands-free. With the **Talk hands-free** button that is every sound like speech
+  until you stop it. The recording is deleted from your computer straight away.
 - **Your request**, and the selected text when you ask to change it.
 - **Pictures of the window in front**, when an F9 request needs Bolo to see it. One request can take several. With each go
   the window's title, the names of its buttons and fields, what is written in those fields, in Excel also in the cells on
