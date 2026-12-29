@@ -111,8 +111,8 @@ Some things are optional, all under **Settings**:
 - **Hands-free, all the time.** After **Talk hands-free**, a short pause sends off each request, and the next one can already be
   spoken. Bolo stops listening when you say "stop listening", press Esc or the button, or say nothing for three minutes. It
   doesn't hear you while it speaks. Music and other people's talk count as speech, so use a headset or a quiet room.
-- **It asks aloud too.** When a yes/no box is about saving a file, hold F9 and say yes or no, in your language. Sending, deleting
-  and paying need your click.
+- **It asks aloud too.** Say yes or no in your language, with F9 held or while Bolo listens all the time, and it goes on. Only a plain yes
+  counts. Paying, ordering, installing and buttons without a clear name need your click.
 - **Report a problem.** Opens Bolo's log and a page to write to us. The log has times, kinds of steps and names of errors. It never
   has what you said, wrote or saw, and it stays on your computer unless you send it.
 

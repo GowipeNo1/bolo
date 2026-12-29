@@ -10,6 +10,7 @@ Esc stops it. Closing Bolo's window leaves its island at the top of the screen. 
 The user can choose other keys in Settings.
 """
 import ast
+import contextlib
 import math
 import operator
 import os
@@ -48,6 +49,7 @@ END = {frozenset(instant.words_of(words)) for words in (
 SEARCH_WORDS = set(instant.words_of("search தேடு தேடுங்க खोजो ढूंढो सर्च సెర్చ్ వెతుకు ಹುಡುಕು ಸರ್ಚ್ തിരയൂ സെർച്ച് খোঁজো সার্চ शोधा શોધો સર્ચ ਲੱਭੋ ਸਰਚ ଖୋଜ"))
 GAP = "[...]"  # in the text, for a piece of a long recording that got lost
 RESULT_SECONDS = 4  # how long a result shows before it says again that it listens all the time
+BEFORE = 0.3  # seconds: what arrives this soon after a question was said before it
 ECHO = 0.4  # seconds that Bolo's own voice may linger in the room
 SILENCE = 40  # out of 32767; a quiet microphone is louder than this, a muted one is not
 LABELS = {VK_TYPE: "Listening…", VK_ENGLISH: "Listening, for English…", VK_DO: "What should I do?"}
@@ -169,6 +171,11 @@ CALENDAR = pattern(r"\b(calendar|remind(er)?|appointment|schedule|event)\b|க�
                    r"|ಕ್ಯಾಲೆಂಡರ್|ನೆನಪಿಸ|കലണ്ടർ|ഓർമ്മിപ്പി|ক্যালেন্ডার|মনে করিয়ে|કેલેન્ડર|યાદ કરાવ|ਕੈਲੰਡਰ|ਯਾਦ ਕਰਾ|କ୍ୟାଲେଣ୍ଡର|ମନେ ପକା|आठवण कर")
 TIMER = pattern(r"\btimer\b|டைமர்|टाइमर|టైమర్|ಟೈಮರ್|ടൈമർ|টাইমার|ટાઇમર|ਟਾਈਮਰ|ଟାଇମର")
 PAYING = pattern(r"\b(pay|recharge)\b|ரீசார்ஜ்|பணம் கட்ட|भुगतान|रिचार्ज|చెల్లించ|రీఛార్జ్|ಪಾವತಿ|ರೀಚಾರ್ಜ್|റീചാർജ്|রিচার্জ|ચૂકવ|રિચાર્જ|ਭੁਗਤਾਨ|ରିଚାର୍ଜ")
+# A mistake here costs money, or lets something into the computer, so a spoken yes isn't enough
+CLICK_ONLY = pattern(
+    r"\b(pay|payments?|buy|order|purchase|check ?out|book|reserve|subscribe|upgrade|renew|redeem|free trial|add money|donate|recharge|transfer|"
+    r"withdraw|deposit|invest|bid|bank|upi|confirm|approve|authori[sz]e|grant|allow|trust|pair|password|install|uninstall|run|"
+    r"turn off|disable|deactivate|proceed|continue|no name|unknown)\b|₹")
 TELLING = pattern(r"\b(tell me|read|play|first)\b|சொல்ல|बता|सांग|చెప్ప|ಹೇಳ|പറയ|বলো|বলুন|કહે|ਦੱਸ|କୁହ")
 LANGUAGE = pattern(
     "hindi|tamil|telugu|kannada|malayalam|marathi|bengali|bangla|gujarati|punjabi|odia|urdu|हिंदी|हिन्दी|मराठी|தமிழ்|இந்தி|ஹிந்தி"
@@ -193,7 +200,7 @@ reply = None  # what is said after the last request, when that isn't what the sc
 endings = cycle(DONE)
 recorded = deque()  # (key, window, sound, pieces on their way, typed text or paper) of requests that are not handled yet
 ears = None  # the thread that listens all the time
-asking, by_voice = None, False  # the event that ends the yes/no box on screen, and whether it takes a spoken answer
+asking, asked, by_voice = None, 0.0, False  # the event that ends the yes/no box on screen, since when, and does it take a spoken yes
 speaking_until = 0.0  # Bolo must not hear itself
 rest = None  # when to show again that it listens all the time
 claimed = set()  # the talk keys that no other program gets now
@@ -207,8 +214,9 @@ def hush():
     speaking_until = 0.0
     winmm.mciSendStringW("close voice", None, 0, None)  # an error only means it wasn't talking
     win.play()
-    VOICE.unlink(missing_ok=True)
-    ASKED.unlink(missing_ok=True)
+    for sound in (VOICE, ASKED):
+        with contextlib.suppress(OSError):  # still open somewhere: the next time deletes it
+            sound.unlink(missing_ok=True)
 
 
 def understand(vk, wav):
@@ -233,9 +241,7 @@ def deaf():
 
 def spoken_answer(answer, over):
     """Press Yes or No in the box when that is all the user said."""
-    yes = means_yes(answer.result()[0])
-    if yes is not None and not over.is_set():
-        win.answer(yes)
+    settle(means_yes(answer.result()[0]), over)
 
 
 def heard(wav):
@@ -243,9 +249,9 @@ def heard(wav):
     if api.measure(wav)[1] < SILENCE:
         return
     over = asking
-    if not over or over.is_set():
+    if not over or over.is_set() or time.monotonic() - asked < BEFORE:
         recorded.append((VK_DO, None, [understand(VK_DO, wav)]))
-    elif by_voice:
+    else:
         api.later(spoken_answer, understand(VK_DO, wav), over)
 
 
@@ -321,15 +327,31 @@ def talk(text, language):
         print(f"  (not said aloud: {type(error).__name__})")
 
 
+def takes_a_spoken_yes(question):
+    what, *where = question.split("\n\n")[:2]
+    return is_about_a_file(what) or not (CLICK_ONLY.search(instant.same_letters(" ".join([what, *where]))) or PAYING.search(what))
+
+
+def is_about_a_file(what):
+    return "to Sarvam" in what or what.startswith("Change ")
+
+
 def ask_aloud(question, over):
-    """Say what a yes/no box asks, while it is on screen. A file's name stays on this computer."""
-    global asking
-    asking = over
+    """Say what a yes/no box asks while it is on screen, and listen for the answer. A file's name stays on this computer.
+
+    Returns what the box should add to the question.
+    """
+    global asking, asked, by_voice, speaking_until
+    asking, asked, by_voice = over, time.monotonic(), takes_a_spoken_yes(question)
+    hush()
+    speaking_until = asked + BEFORE  # cuts off what was said before the question
+    threading.Thread(target=hear_answer, args=(over,), daemon=True).start()
+    hint = ("Say" if recorder.live.is_set() else f"Or hold {keys.name(VK_DO)} and say") + " yes or no." if by_voice else "Please click Yes for this one."
     if os.environ.get("BOLO_VOICE", "").lower() == "off":
-        return
+        return hint
     first = question.split("\n\n")[0]
     words = "Shall I send this to Sarvam?" if "to Sarvam" in first else "Shall I save this change?" if first.startswith("Change ") \
-        else f"{first} Is that okay?"
+        else f"{first} Is that okay?" if by_voice else f"{first} Please click yes or no."
 
     def say():
         global speaking_until
@@ -343,8 +365,8 @@ def ask_aloud(question, over):
         except Exception as error:  # the box is on screen anyway
             print(f"  (not asked aloud: {type(error).__name__})")
 
-    hush()
     threading.Thread(target=say, daemon=True).start()
+    return hint
 
 
 def means_yes(text):
@@ -353,8 +375,18 @@ def means_yes(text):
     return True if words & YES and words <= YES | WITH_YES else False if words & NO else None
 
 
+def settle(yes, over):
+    """Answer the box. A spoken no always counts, a spoken yes only where a mistake can't cost much."""
+    if over.is_set() or yes is None:
+        return
+    if yes and not by_voice:
+        show("Please click Yes for this one.", "problem")
+    else:
+        win.answer(yes)
+
+
 def hear_answer(over):
-    """While a box is on screen, a yes or no said with the F9 key held presses its button."""
+    """While a box is on screen, a yes or no said with the F9 key held answers it."""
     key = keys.code(VK_DO)
     while not over.is_set():
         time.sleep(0.02)
@@ -372,25 +404,9 @@ def hear_answer(over):
             if yes is None:
                 show("Say just yes or no, or press the button.", "problem")
             else:
-                win.answer(yes)
+                settle(yes, over)
         except Exception as error:  # the buttons still work
             show(api.explain(error), "problem")
-
-
-def ask(question):
-    """A yes/no box that also takes a spoken answer. Only for what can be undone: sending, deleting and paying need a click."""
-    global by_voice
-    over = threading.Event()
-    key = threading.Thread(target=hear_answer, args=(over,), daemon=True)
-    key.start()
-    by_voice = True
-    try:
-        yes = win.confirm(f"{question}\n\nOr hold {keys.name(VK_DO)} and say yes or no.", win.user32.GetForegroundWindow())
-    finally:
-        by_voice = False
-        over.set()
-        key.join(5)  # it may still have the microphone
-    return yes and not win.stop.is_set()
 
 
 def script(text):
@@ -766,7 +782,7 @@ def act(request, window):
         return do(request, window)
     path, chosen, reply = chosen, None, None
     show(path.name, "working")
-    state, text = files.work(path, request, sarvam, ask)
+    state, text = files.work(path, request, sarvam, lambda question: win.confirm(question, win.user32.GetForegroundWindow()) and not win.stop.is_set())
     if state == "done":
         reply = next(endings)
     return state, text

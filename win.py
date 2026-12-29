@@ -32,7 +32,7 @@ QUESTION = "Bolo"  # title of the yes/no box
 DESKTOP = {"Progman", "WorkerW", "Shell_TrayWnd"}  # window classes
 RUNNING, OPEN, QUIT = "BoloVoice", "BoloOpen", "BoloQuit"  # how copies of Bolo find and reach each other
 AT_START = r"Software\Microsoft\Windows\CurrentVersion\Run"
-aloud = None  # called with each question and an event for when it is answered, to say it too
+aloud = None  # called with each question and an event for when it is answered, to say it too. Returns a line for the box
 TOO_QUICK = 0.5  # seconds; nobody reads the question this fast, so it was a key meant for something else
 
 stop = threading.Event()  # set when the user presses Esc, or takes over while Bolo works in a window
@@ -481,11 +481,12 @@ def play(path=None):
 
 
 def answer(yes):
-    """Press Yes or No in the box that is asking."""
-    box, owner = user32.FindWindowW("#32770", QUESTION), wintypes.DWORD()
-    user32.GetWindowThreadProcessId(box, ctypes.byref(owner))
-    if box and owner.value == os.getpid():
-        user32.PostMessageW(box, 0x111, 6 if yes else 7, 0)  # WM_COMMAND with IDYES or IDNO
+    """Press Yes or No in the box that is asking. Another program's box with the same title is left alone."""
+    box, owner = None, wintypes.DWORD()
+    while box := user32.FindWindowExW(None, box, "#32770", QUESTION):
+        user32.GetWindowThreadProcessId(box, ctypes.byref(owner))
+        if owner.value == os.getpid():
+            user32.PostMessageW(box, 0x111, 6 if yes else 7, 0)  # WM_COMMAND with IDYES or IDNO
 
 
 def confirm(question, window):
@@ -494,7 +495,7 @@ def confirm(question, window):
     watch_mouse(False)  # the user needs the mouse to answer
     asked, over = time.monotonic(), threading.Event()
     if aloud:
-        aloud(question, over)
+        question = f"{question}\n\n{aloud(question, over)}"
     yes = user32.MessageBoxW(None, question, QUESTION, 0x4 | 0x30 | 0x100 | 0x40000 | 0x10000) == 6
     over.set()
     if aloud:

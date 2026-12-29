@@ -1571,13 +1571,26 @@ def test_asking_aloud():
     if setting is not None:
         os.environ["BOLO_VOICE"] = setting
 
-    box, answers = threading.Event(), iter(["something else", "ஆமா"])
-    win.is_held, win.user32, bolo.show, win.play = lambda vk: True, Reply(GetForegroundWindow=lambda: 1), lambda *_: None, lambda *_: None
-    recorder.record, api.hear = lambda *_: recording(), lambda *_: (next(answers), "ta-IN")
-    win.answer = lambda yes: pressed.append(yes) or box.set()
-    win.confirm = lambda question, window: "say yes or no" in question and box.wait(3) and pressed[-1]
-    win.stop.clear()
-    assert bolo.ask("Change it?") is True and pressed == [True], "only a clear answer presses a button"
+    for question, spoken in (('Bolo wants to click "Send".\n\nIn: Inbox - Gmail\n\nAllow it?', True), ('Bolo wants to click "Delete".\n\nIn: Files', True),
+                             ("Change order.xlsx?\n\n₹20", True), ("Send “bill.png” to Sarvam to read it?\n\n₹0.50 of your Sarvam credit.", True),
+                             ('Bolo wants to click "Pay ₹500".\n\nIn: Shop', False), ('Bolo wants to click "Confirm".\n\nIn: x', False),
+                             ('Bolo wants to click "Send".\n\nIn: Bank transfer', False), ('Bolo wants to click "Install".\n\nIn: x', False),
+                             ('Bolo wants to click a button that has no name. It looks like "x".\n\nIn: x', False)):
+        assert bolo.takes_a_spoken_yes(question) is spoken, question
+
+    held, answers = [True], []
+    win.is_held, win.user32, bolo.show, win.play = lambda vk: held[0], Reply(GetForegroundWindow=lambda: 1), lambda *_: None, lambda *_: None
+    recorder.record, api.hear = lambda *_: recording(), lambda *_: (answers.pop(0) if answers else "hm", "ta-IN")
+    win.answer = lambda yes: pressed.append(yes) or over.set()
+    os.environ["BOLO_VOICE"] = "off"
+    for question, answers, expected in (("Change it?", ["something else", "ஆமா"], [True]), ('Bolo wants to click "Send".', ["yes"], [True]),
+                                        ('Bolo wants to click "Pay".', ["yes", "yes", "no"], [False])):
+        over, pressed = threading.Event(), []
+        hint = bolo.ask_aloud(question, over)
+        assert over.wait(3) and pressed == expected and ("click" in hint) == ("Pay" in question), question
+    os.environ.pop("BOLO_VOICE")
+    if setting is not None:
+        os.environ["BOLO_VOICE"] = setting
 
 
 def test_listening_all_the_time():
@@ -1634,7 +1647,11 @@ def test_requests_while_listening_all_the_time():
     bolo.asking, win.answer = threading.Event(), pressed.append
     api.later = lambda call, *values: call(*values) if call == bolo.spoken_answer else Reply(result=lambda: call(*values), done=lambda: True)
     say("yes")
-    assert not pressed and not bolo.recorded, "sending and deleting need a click, and it is no request either"
+    assert not pressed and not bolo.recorded, "paying needs a click, and it is no request either"
+    bolo.asked = time.monotonic()
+    say("write a mail")
+    assert not pressed and bolo.recorded.pop(), "that was said before the question"
+    bolo.asked = 0.0
     bolo.by_voice = True
     say("open youtube", "ஆமா")
     assert pressed == [True] and not bolo.recorded
