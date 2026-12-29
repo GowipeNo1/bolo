@@ -2,6 +2,7 @@
 
 **Speak the way you actually talk, in any Windows app.** Hold a key, mix your languages as you like, let go.
 Or tap the key twice and talk hands-free, until you tap it once more.
+Or press **Talk hands-free** in Bolo's window, say what you want and stop talking.
 
 ![Bolo's window: the keys, a globe of letters that moves with your voice, and a transcript](bolo.png)
 
@@ -103,9 +104,12 @@ Some things are optional, all under **Settings**:
 - **Start with Windows.** Then only the island appears. It is off until you tick it.
 - **Your names.** Press **Names and contacts**, and `names.txt` opens. A name there is spelled right, and one with a phone
   number or email address can be messaged by name. Save the file, and Bolo knows it.
-- **It talks back.** After F9, Bolo says what it did, what it found or what is in the way, in a calm voice made by Sarvam's
+- **It talks back.** After F9, Bolo says what it did, what it found or what is in the way, in a lively voice made by Sarvam's
   **Bulbul v4 Pro** (or Bulbul v4 Flash, when your account doesn't have Pro). It never reads your dictation or your messages
-  aloud. Esc or a talk key ends it. Untick **Talk back to me** for silence.
+  aloud. Esc or a talk key ends it. Untick **Talk back to me** for silence,
+  or choose another voice beside it: two lively ones, an energetic one and a calm one.
+- **It asks aloud too.** When a yes/no box is about saving a file, hold F9 and say yes or no, in your language. Sending, deleting
+  and paying need your click.
 - **Report a problem.** Opens Bolo's log and a page to write to us. The log has times, kinds of steps and names of errors. It never
   has what you said, wrote or saw, and it stays on your computer unless you send it.
 
@@ -162,9 +166,8 @@ Everything below goes to Sarvam, and only while Bolo handles something you asked
 - **The names in `names.txt`**, so they are spelled right. The phone numbers and email addresses in it stay on your computer,
   except in the WhatsApp or Gmail link that opens in your browser. One that you say aloud, or that is visible in a picture,
   does go to Sarvam.
-- **Bolo's answers**, to be said aloud, unless you untick **Talk back to me**.
+- **Bolo's answers and questions**, to be said aloud, unless you untick **Talk back to me**.
 - **A paper you ask it to explain**, after it showed you the price and you said yes. The file's name stays on your computer.
-
 - **What you ask about a file**, and the column names when it is an Excel file. The rest of the file stays on your computer. Only
   when you want a text file rewritten does its text go too, after you said yes.
 

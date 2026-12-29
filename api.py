@@ -22,7 +22,9 @@ from instant import same_letters
 PLANNER = "sarvam-105b"
 EYES = "glm5.3-flash"  # aims steadily in pixels; qwen38-27b switches between scales at random
 SPEAKS = ["bulbul:v4-pro", "bulbul:v4-flash"]  # the first one that works; Sarvam switches Pro on for each account
-SPEAKER = "shubh_en_narration_gentle"  # calm and unhurried, in every language
+# What the user can choose in Settings: the voice and its pace. Each one speaks every language. The first is the usual one.
+SPEAKERS = {"Shubh, lively": ("shubh_enhi_ads", 1.15), "Ishita, lively": ("ishita_enhi_customer_expressive", 1.15),
+            "Ashwin, energetic": ("ashwin_en_sports_energetic", 1.1), "Shubh, calm": ("shubh_en_narration_gentle", 1.0)}
 # Rupees before GST, from Sarvam's price list on 25 December 2026. Bulbul v4 Pro isn't on it, so it counts as much as v3.
 HEAR_MINUTE, DICTATE_MINUTE, SPEAK_LETTER, READ_PAGE = 0.49, 0.50, 0.003, 0.50
 PER_MILLION = {PLANNER: (10, 0.25, 25), EYES: (13.5, 2.5, 45)}  # tokens in, tokens in from the cache, tokens out
@@ -175,14 +177,21 @@ def read_paper(data, ending, kind):
     return same_letters("\n".join(block.text for block in blocks if block.text)), state.usage.pages_failed or 0
 
 
+def speaker():
+    """The name of the voice that the user chose."""
+    chosen = os.environ.get("BOLO_SPEAKER")
+    return chosen if chosen in SPEAKERS else next(iter(SPEAKERS))
+
+
 def speak(text, language):
     """The text as a spoken WAV, in the user's language when Sarvam has a voice for it."""
     text = text[:MOST_SPOKEN]
+    voice, pace = SPEAKERS[speaker()]
     for model in list(SPEAKS):
         try:
             result = client.text_to_speech.convert(
-                text=text, language_code=language if language in VOICES else "en-IN", model=model, speaker=SPEAKER,
-                output_audio_codec="wav")
+                text=text, language_code=language if language in VOICES else "en-IN", model=model, speaker=voice,
+                pace=pace, output_audio_codec="wav")
             break
         except ApiError as error:
             if model == SPEAKS[-1]:

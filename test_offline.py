@@ -7,9 +7,11 @@ import io
 import os
 import sys
 import tempfile
+import threading
 import time
 import wave
 import zlib
+from concurrent.futures import Future
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace as Reply
@@ -1518,6 +1520,73 @@ def test_voice():
         raise AssertionError("both refused")
     except ApiError:
         api.SPEAKS[:] = before
+
+
+def test_choosing_a_voice():
+    used, before = [], os.environ.pop("BOLO_SPEAKER", None)
+    api.client = Reply(text_to_speech=Reply(convert=lambda **options: used.append((options["speaker"], options["pace"])) or Reply(audios=["AAAA"])))
+    for name in (None, "Shubh, calm", "Nobody"):
+        if name:
+            os.environ["BOLO_SPEAKER"] = name
+        api.speak("Done.", "ta-IN")
+    assert used == [api.SPEAKERS["Shubh, lively"], api.SPEAKERS["Shubh, calm"], api.SPEAKERS["Shubh, lively"]], "a wrong setting changes nothing"
+    os.environ.pop("BOLO_SPEAKER")
+    if before is not None:
+        os.environ["BOLO_SPEAKER"] = before
+
+
+def test_asking_aloud():
+    for text in ("Yes.", "ஆமா", "சரி, பண்ணு", "हाँ, ठीक है", "అవును", "হ্যাঁ", "Okay, save it"):
+        assert bolo.means_yes(text) is True, text
+    for text in ("No.", "don't do it", "வேண்டாம்", "नहीं", "yes, no", "ok cancel"):
+        assert bolo.means_yes(text) is False, text
+    for text in ("", "है", "do it", "yes open the other file", "what is this"):
+        assert bolo.means_yes(text) is None, text
+
+    said, pressed, over = [], [], threading.Event()
+    setting = os.environ.pop("BOLO_VOICE", None)
+    api.speak = lambda words, language: said.append(words) or over.set() or b""
+    bolo.hush = lambda: None
+    for question in ("Change secret.xlsx?\n\nFan, 2899", "Send the text in secret.txt to Sarvam, to rewrite it?", 'Bolo wants to click "Send".\n\nIn: secret'):
+        over.clear()
+        bolo.ask_aloud(question, over)
+        assert over.wait(2)
+    assert said == ["Shall I save this change?", "Shall I send this to Sarvam?", 'Bolo wants to click "Send". Is that okay?']
+    os.environ["BOLO_VOICE"] = "off"
+    bolo.ask_aloud("Change it?", over)
+    assert len(said) == 3
+    os.environ.pop("BOLO_VOICE")
+    if setting is not None:
+        os.environ["BOLO_VOICE"] = setting
+
+    box, answers = threading.Event(), iter(["something else", "ஆமா"])
+    win.is_held, win.user32, bolo.show, win.play = lambda vk: True, Reply(GetForegroundWindow=lambda: 1), lambda *_: None, lambda *_: None
+    recorder.record, api.hear = lambda *_: recording(), lambda *_: (next(answers), "ta-IN")
+    win.answer = lambda yes: pressed.append(yes) or box.set()
+    win.confirm = lambda question, window: "say yes or no" in question and box.wait(3) and pressed[-1]
+    win.stop.clear()
+    assert bolo.ask("Change it?") is True and pressed == [True], "only a clear answer presses a button"
+
+
+def test_hands_free_with_the_button():
+    def record(loud, keys=lambda now: set(), done=1000):
+        shown, pieces, running = pretend_microphone(lambda now: (recorder.done.set() if now >= done else None) or keys(now), loud)
+        sent = recorder.by_button(bolo.VK_DO, "What should I do?", "F9", lambda: True, len)
+        assert not running
+        return sent and pieces[-1][1]
+
+    assert 6 < record(lambda now: 0.6 if 2 < now < 4 else 0.0) < 7, "it ends when the user stops talking"
+    assert 19 < record(lambda now: 0.0) < 21, "and waits for them to begin"
+    assert 4.9 < record(lambda now: 0.6, done=5) < 5.2, "the button ends it"
+    assert 4.9 < record(lambda now: 0.6, lambda now: {bolo.VK_DO} if 5 <= now < 5.1 else set()) < 5.2, "so does the key"
+    assert record(lambda now: 0.6, lambda now: {win.VK_ESCAPE} if now >= 3 else set()) is None
+    win.stop.clear(), recorder.done.clear()
+
+    used = []
+    win.is_held, win.user32, bolo.hush = lambda vk: False, Reply(GetForegroundWindow=lambda: 7), lambda: None
+    recorder.by_button = lambda *_: used.append(1) or [Future()]
+    recorder.begin.set()
+    assert bolo.listen() and not bolo.listen() and used == [1] and bolo.recorded.pop()[:2] == (bolo.VK_DO, 7)
 
 
 def test_talk():

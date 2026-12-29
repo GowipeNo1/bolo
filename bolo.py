@@ -47,6 +47,13 @@ SCRIPTS = {"TAMIL": "ta-IN", "DEVANAGARI": "hi-IN", "TELUGU": "te-IN", "KANNADA"
            "BENGALI": "bn-IN", "GUJARATI": "gu-IN", "GURMUKHI": "pa-IN", "ORIYA": "od-IN"}
 MEDIA = {"volumeup", "volumedown", "mute", "playpause"}
 VOICE = Path(tempfile.gettempdir()) / "bolo-voice.wav"
+ASKED = Path(tempfile.gettempdir()) / "bolo-question.wav"
+# The whole answer must be made of these, so a misheard sentence is never a yes
+YES = set(instant.words_of("""yes yeah yep ok okay sure aama aamam haan ஆமா ஆமாம் ஆமாங்க சரி ஓகே हाँ हां हा जी ठीक ओके हो होय"""
+                           """ అవును సరే ఓకే ಹೌದು ಸರಿ ಓಕೆ അതെ ശരി ഓക്കെ হ্যাঁ ঠিক હા ઠીક ਹਾਂ ਜੀ ਠੀਕ ହଁ ଠିକ"""))
+WITH_YES = set(instant.words_of("save it do please பண்ணு है आहे আছে છે ਹੈ ଅଛି"))  # fine beside a yes, but none by themselves
+NO = set(instant.words_of("""no nope don't dont not cancel stop venda vendam nahi வேண்டாம் வேணாம் இல்ல இல்லை नहीं मत रहने నో వద్దు లేదు కాదు ಬೇಡ ಇಲ್ಲ വേണ്ട ഇല്ല"""
+                          """ না নয় नको नाही ના નહીં ਨਹੀਂ ਨਾ ନା ନାହିଁ"""))
 
 # One command per line, checked by code, is how Freefall (MIT) plans:
 # https://github.com/walidboulanouar/freefall
@@ -185,7 +192,9 @@ earlier = deque(maxlen=3)  # (when, request, outcome) of the last requests, in m
 def hush():
     """Stop talking, and forget what was said aloud."""
     winmm.mciSendStringW("close voice", None, 0, None)  # an error only means it wasn't talking
+    win.play()
     VOICE.unlink(missing_ok=True)
+    ASKED.unlink(missing_ok=True)
 
 
 def understand(vk, wav):
@@ -204,14 +213,18 @@ def in_password_field(vk):
 
 
 def listen():
-    """While a talk key is down, or hands-free after two taps, record. True when that gave something to handle."""
+    """While a talk key is down, or hands-free after two taps or with the button, record. True when that gave something to handle."""
     vk = next((action for action in LABELS if win.is_held(keys.code(action))), None)
+    button = vk is None and recorder.begin.is_set()
+    recorder.begin.clear()
+    if button:
+        vk = VK_DO
     if vk is None:
         return False
     key, window = keys.code(vk), win.user32.GetForegroundWindow()
     hush()
     try:
-        wav = recorder.record(key, LABELS[vk], keys.name(vk), lambda: not in_password_field(vk),
+        wav = (recorder.by_button if button else recorder.record)(key, LABELS[vk], keys.name(vk), lambda: not in_password_field(vk),
                               lambda piece: api.measure(piece)[1] >= SILENCE and understand(vk, piece))
     except OSError as error:  # no microphone; a request in progress goes on
         show(api.explain(error), "problem")
@@ -256,6 +269,70 @@ def talk(text, language):
         mci("play voice")
     except Exception as error:
         print(f"  (not said aloud: {type(error).__name__})")
+
+
+def ask_aloud(question, over):
+    """Say what a yes/no box asks, while it is on screen. A file's name stays on this computer."""
+    if os.environ.get("BOLO_VOICE", "").lower() == "off":
+        return
+    first = question.split("\n\n")[0]
+    words = "Shall I send this to Sarvam?" if "to Sarvam" in first else "Shall I save this change?" if first.startswith("Change ") \
+        else f"{first} Is that okay?"
+
+    def say():
+        try:
+            sound = api.speak(words, "en-IN")
+            if not over.is_set() and not any(map(win.is_held, keys.codes())):
+                ASKED.write_bytes(sound)
+                win.play(ASKED)
+        except Exception as error:  # the box is on screen anyway
+            print(f"  (not asked aloud: {type(error).__name__})")
+
+    hush()
+    threading.Thread(target=say, daemon=True).start()
+
+
+def means_yes(text):
+    """True or False when that is all the user said, else None."""
+    words = set(instant.words_of(text))
+    return True if words & YES and words <= YES | WITH_YES else False if words & NO else None
+
+
+def hear_answer(over):
+    """While a box is on screen, a yes or no said with the F9 key held presses its button."""
+    key = keys.code(VK_DO)
+    while not over.is_set():
+        time.sleep(0.02)
+        if not win.is_held(key):
+            continue
+        win.play()
+        try:
+            wav = recorder.record(key, "Yes or no?", keys.name(VK_DO))
+            if not wav or over.is_set() or api.measure(wav)[1] < SILENCE:
+                continue
+            show("Thinking…", "thinking")
+            yes = means_yes(api.hear(wav, [])[0])
+            if over.is_set():
+                return
+            if yes is None:
+                show("Say just yes or no, or press the button.", "problem")
+            else:
+                win.answer(yes)
+        except Exception as error:  # the buttons still work
+            show(api.explain(error), "problem")
+
+
+def ask(question):
+    """A yes/no box that also takes a spoken answer. Only for what can be undone: sending, deleting and paying need a click."""
+    over = threading.Event()
+    ears = threading.Thread(target=hear_answer, args=(over,), daemon=True)
+    ears.start()
+    try:
+        yes = win.confirm(f"{question}\n\nOr hold {keys.name(VK_DO)} and say yes or no.", win.user32.GetForegroundWindow())
+    finally:
+        over.set()
+        ears.join(5)  # it may still have the microphone
+    return yes and not win.stop.is_set()
 
 
 def script(text):
@@ -620,7 +697,7 @@ def act(request, window):
         return do(request, window)
     path, chosen, reply = chosen, None, None
     show(path.name, "working")
-    state, text = files.work(path, request, sarvam, lambda question: win.confirm(question, win.user32.GetForegroundWindow()) and not win.stop.is_set())
+    state, text = files.work(path, request, sarvam, ask)
     if state == "done":
         reply = next(endings)
     return state, text
@@ -752,6 +829,7 @@ def main():
     elif not in_terminal:
         raise SystemExit("Bolo couldn't open its window. Run python bolo.py in a terminal to see why.")
     api.connect()
+    win.aloud = ask_aloud
     claim_keys()
     apps.installed()
     threading.Thread(target=about.look_for_newer, daemon=True).start()

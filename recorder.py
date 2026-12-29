@@ -5,6 +5,7 @@ Sarvam takes 30 seconds at a time, so longer speech is cut at a pause, and each 
 import ctypes
 import os
 import tempfile
+import threading
 import time
 from concurrent.futures import Future
 from pathlib import Path
@@ -19,11 +20,14 @@ SECOND_TAP = 0.4  # how quickly the second tap must follow
 LONG_PRESS = 1.5  # from the first tap. A second press beyond it is a normal hold after a slip, and letting go ends it
 CUT_AFTER, CUT_AT_ONCE = 15, 28  # seconds: from here on a pause ends a piece, and here it ends without one
 PAUSE, LONG_SILENCE, LONGEST = 0.4, 20, 300  # seconds: between words, before hands-free stops by itself, and at most
+SAID = 2.5  # seconds of silence after a request that began with the button
 TRY_SECONDS, HEARD = 4, 0.05  # to try a microphone, and how loud it must be on the scale of loudness()
 QUIET = 0.35  # of the loudest so far counts as a pause. On the scale of loudness(), where speech is about 0.5
 # With any other key or mouse button, Right Ctrl was a shortcut and not a tap. Left out: Esc, and what Right Ctrl itself reports.
 OTHER_KEYS = set(range(1, 0xFF)) - {win.VK_ESCAPE, 0x11, 0xA2, 0xA3}
 SOUND = Path(tempfile.gettempdir()) / "bolo-heard.wav"
+
+begin, done = threading.Event(), threading.Event()  # the button in Bolo's window: talk without a key, and finish
 
 told = None  # the missing microphone that the user already knows about
 
@@ -201,20 +205,34 @@ def record(vk, label, key_name, may_go_on=lambda: True, send=None):
         close("bolo")
 
 
-def hands_free(vk, label, key_name, may_go_on, send, began, tapped=True):
+def by_button(vk, label, key_name, may_go_on, send):
+    """Hands-free without any key: it ends when the user stops talking, presses the button again or taps the key."""
+    done.clear()
+    try:
+        start("bolo")
+        show(with_warning(label), "listening")
+        pieces = hands_free(vk, label, key_name, may_go_on, send, time.monotonic(), button=True)
+        let_go(vk)
+        return pieces
+    finally:
+        overlay.level = 0.0
+        close("bolo")
+
+
+def hands_free(vk, label, key_name, may_go_on, send, began, tapped=True, button=False):
     """Keep recording until the next tap, Esc, a long silence or the limit. The first piece is being recorded since `began`.
 
     When it wasn't `tapped`, the key is being held, and letting go ends it.
     """
     name, other, pieces = "bolo", "bolo2", []
-    piece_began, spoke, released = began, time.monotonic(), None
+    piece_began, spoke, released, heard = began, time.monotonic(), button or None, False
     loudest, shown = 0.1, -1  # the start value keeps a quiet room from counting as speech
     try:
         while True:
             now, held, overlay.level = time.monotonic(), win.is_held(vk), loudness(name)
             loudest = max(loudest, overlay.level)
             if overlay.level > QUIET * loudest:
-                spoke = now
+                spoke, heard = now, True
             if win.stop.is_set():
                 show("Cancelled.", "problem")
                 return None
@@ -223,10 +241,11 @@ def hands_free(vk, label, key_name, may_go_on, send, began, tapped=True):
                 return None
             if int(now - began) != shown:
                 shown = int(now - began)
-                overlay.update(f"{label} {shown // 60}:{shown % 60:02}. {f'Tap {key_name}' if tapped else 'Let go'} to finish.", "listening")
+                overlay.update(f"{label} {shown // 60}:{shown % 60:02}. {'Stop talking' if button else f'Tap {key_name}' if tapped else 'Let go'} to finish.", "listening")
             slipped = not released and not held and now - began > LONG_PRESS
             released = released or not held
-            ends = slipped or released and held or now - began > LONGEST or tapped and now - spoke > LONG_SILENCE
+            ends = slipped or released and held or now - began > LONGEST or tapped and now - spoke > (SAID if button and heard else LONG_SILENCE) \
+                or button and done.is_set()
             length = now - piece_began
             if ends or length > CUT_AT_ONCE or length > CUT_AFTER and now - spoke > PAUSE:
                 if not may_go_on():

@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import winreg
+import winsound
 import zlib
 from ctypes import wintypes
 from pathlib import Path
@@ -31,6 +32,7 @@ QUESTION = "Bolo"  # title of the yes/no box
 DESKTOP = {"Progman", "WorkerW", "Shell_TrayWnd"}  # window classes
 RUNNING, OPEN, QUIT = "BoloVoice", "BoloOpen", "BoloQuit"  # how copies of Bolo find and reach each other
 AT_START = r"Software\Microsoft\Windows\CurrentVersion\Run"
+aloud = None  # called with each question and an event for when it is answered, to say it too
 TOO_QUICK = 0.5  # seconds; nobody reads the question this fast, so it was a key meant for something else
 
 stop = threading.Event()  # set when the user presses Esc, or takes over while Bolo works in a window
@@ -470,12 +472,30 @@ def capture(window):
         user32.ReleaseDC(None, screen)
 
 
+def play(path=None):
+    """Play a WAV file in the background, from any thread, or end the last one."""
+    winsound.PlaySound(path and str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT if path else 0)
+
+
+def answer(yes):
+    """Press Yes or No in the box that is asking."""
+    box, owner = user32.FindWindowW("#32770", QUESTION), wintypes.DWORD()
+    user32.GetWindowThreadProcessId(box, ctypes.byref(owner))
+    if box and owner.value == os.getpid():
+        user32.PostMessageW(box, 0x111, 6 if yes else 7, 0)  # WM_COMMAND with IDYES or IDNO
+
+
 def confirm(question, window):
-    """Ask on screen; No is the default. Focus goes back to `window`."""
+    """Ask on screen, and aloud with `aloud`; No is the default. Focus goes back to `window`."""
     watching = _mouse_home is not None
     watch_mouse(False)  # the user needs the mouse to answer
-    asked = time.monotonic()
+    asked, over = time.monotonic(), threading.Event()
+    if aloud:
+        aloud(question, over)
     yes = user32.MessageBoxW(None, question, QUESTION, 0x4 | 0x30 | 0x100 | 0x40000 | 0x10000) == 6
+    over.set()
+    if aloud:
+        play()
     yes = yes and time.monotonic() - asked > TOO_QUICK
     user32.SetForegroundWindow(window)
     for _ in range(15):  # up to 3 seconds for the hand to come to rest

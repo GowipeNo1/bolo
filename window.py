@@ -7,6 +7,7 @@ import ctypes
 import math
 import os
 import shutil
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -22,7 +23,7 @@ import keys
 import paper
 import recorder
 import win
-from overlay import DOTS
+from overlay import DOTS, show
 
 BACK, LINE, INK, FAINT = "#12110f", "#2c2923", "#f6efe3", "#a39a8a"
 READY = DOTS["ready"]
@@ -33,6 +34,9 @@ NAMES = {"ready": "Ready", "listening": "Listening", "thinking": "Thinking", "wo
 HOLD = "Hold {} and say what you want,\nor type it below."
 KEYS = {keys.TYPE: "Write what I say", keys.ENGLISH: "Write it in English", keys.DO: "Do what I ask"}
 TRY = ("YouTube-ல A R Rahman songs search பண்ணு", "Boss को mail करो, कल मैं leave पर हूँ")
+TALK = "Talk hands-free"
+HELLO = "Hi, I'm Bolo! Tell me what you need, and I'll get it done."
+SAMPLE = Path(tempfile.gettempdir()) / "bolo-sample.wav"
 RESULT_SECONDS = 8  # how long a result stays before the globe is ready again
 MOST_LINES = 400  # of transcript
 KEY_PAGE = "https://dashboard.sarvam.ai"
@@ -205,7 +209,13 @@ class Window:
             pick.pack(side="right")
         tk.Frame(side, bg=BACK, height=self.px(12)).pack()
         self.aloud = tk.BooleanVar(self.top, os.environ.get("BOLO_VOICE", "").lower() != "off")
-        self.tick_box(side, "Talk back to me", self.aloud, self.switch_voice)
+        row = tk.Frame(side, bg=BACK)
+        row.pack(fill="x")
+        self.tick_box(row, "Talk back to me", self.aloud, self.switch_voice).pack(side="left")
+        self.voice = tk.StringVar(self.top, api.speaker())
+        voices = self.choices(row, self.voice, list(api.SPEAKERS), self.choose_voice)
+        voices.config(width=16, anchor="w")
+        voices.pack(side="right")
         self.at_start = tk.BooleanVar(self.top)
         self.tick_box(side, "Start with Windows", self.at_start, self.switch_start)
         row, bottom = tk.Frame(side, bg=BACK), tk.Frame(side, bg=BACK)
@@ -283,8 +293,12 @@ class Window:
         self.detail = tk.Label(middle, text=hint(), bg=BACK, fg=FAINT, font=("Nirmala UI", 11), height=4, anchor="n",
                                wraplength=self.px(360))
         self.detail.pack(pady=(self.px(4), 0))
-        self.stopper = self.button(middle, "Stop", stop)
-        self.stopper.pack()
+        row = tk.Frame(middle, bg=BACK)
+        row.pack()
+        self.talker = self.button(row, TALK, self.talk)
+        self.talker.pack(side="left", padx=(0, self.px(8)))
+        self.stopper = self.button(row, "Stop", stop)
+        self.stopper.pack(side="left")
 
     def build_transcript(self):
         side = tk.Frame(self.top, bg=BACK)
@@ -397,6 +411,23 @@ class Window:
         except OSError as error:
             self.add(f"I couldn't save that: {error.strerror}", "problem")
 
+    def talk(self):
+        """Hands-free without a key. The main loop has the microphone."""
+        (recorder.done if self.state == "listening" else recorder.begin).set()
+
+    def choose_voice(self, name):
+        """Save it and let the user hear it."""
+        self.save("BOLO_SPEAKER", name)
+
+        def sample():
+            try:
+                SAMPLE.write_bytes(api.speak(HELLO, "en-IN"))
+                win.play(SAMPLE)
+            except Exception as error:
+                show(api.explain(error), "problem")
+
+        threading.Thread(target=sample, daemon=True).start()
+
     def switch_voice(self):
         self.save("BOLO_VOICE", "on" if self.aloud.get() else "off")
 
@@ -452,6 +483,7 @@ class Window:
             return
         busy = self.state in ("listening", "thinking", "working")
         self.stopper.config(state="normal" if busy else "disabled")
+        self.talker.config(text="Finish" if self.state == "listening" else TALK)
         if about.newer and not self.update.winfo_manager():
             self.update.config(text=f"Get Bolo {about.newer}")
             self.update.pack(anchor="w", pady=(0, self.px(10)), before=self.papers)
